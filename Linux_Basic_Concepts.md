@@ -111,7 +111,7 @@
 # Part 1: Boot Process, GRUB2 and System Recovery
 
 ## 1.1 Boot process (RHEL 7/8)
-
+## Link for Booting Process https://www.thegeekstuff.com/2011/02/linux-boot-process/
 ### Complete boot sequence: BIOS/MBR and UEFI/GPT
 
 **Legacy BIOS boot:** Power on → POST → BIOS selects boot disk → reads and executes **MBR boot code** (first sector, LBA 0) → GRUB2 core image → GRUB2 menu → kernel and initramfs → root filesystem discovery → `switch_root` → `systemd` (PID 1) → services and login.
