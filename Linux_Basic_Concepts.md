@@ -110,6 +110,35 @@
 
 ## 1.1 Boot process (RHEL 7/8)
 
+### Complete boot sequence: BIOS/MBR and UEFI/GPT
+
+**Legacy BIOS boot:** Power on → POST → BIOS selects boot disk → reads and executes **MBR boot code** (first sector, LBA 0) → GRUB2 core image → GRUB2 menu → kernel and initramfs → root filesystem discovery → `switch_root` → `systemd` (PID 1) → services and login.
+
+**MBR (Master Boot Record):** The traditional 512-byte sector has 446 bytes for initial boot code, a 64-byte partition table (four 16-byte entries), and the `0x55AA` boot signature (2 bytes). GRUB2 cannot fit entirely inside the MBR; additional bootloader code is loaded from elsewhere on disk. Traditional MBR partitioning normally has a ~2 TiB limit with 512-byte sectors and four primary entries (or an extended partition).
+
+**UEFI boot:** Firmware → NVRAM boot entry → EFI executable on the FAT32 **EFI System Partition (ESP)** (often `shimx64.efi` then `grubx64.efi` with Secure Boot) → GRUB2/BLS entry → kernel/initramfs → `systemd`. GPT has a **protective MBR**, but UEFI does not execute legacy MBR boot code. BIOS can boot GPT when a BIOS Boot Partition is available.
+
+**Important files:** `/boot/grub2/grub.cfg`, `/boot/loader/entries/*.conf` (RHEL 8 BLS), `/boot/vmlinuz-*`, `/boot/initramfs-*.img`, `/etc/default/grub`, `/etc/fstab`. On some UEFI RHEL 8 systems, the ESP `EFI/redhat/grub.cfg` is a forwarding stub; do not overwrite it blindly.
+
+```bash
+# Firmware mode
+if [ -d /sys/firmware/efi ]; then echo UEFI; else echo BIOS; fi
+# Partitioning and boot mounts
+lsblk -o NAME,SIZE,PTTYPE,FSTYPE,MOUNTPOINTS
+parted -l
+findmnt /boot
+findmnt /boot/efi
+# UEFI only
+efibootmgr -v
+# Kernel and boot entries
+uname -r
+grubby --info=ALL
+systemd-analyze critical-chain
+```
+
+**Key distinction:** BIOS/UEFI describe firmware boot modes; MBR/GPT describe partition-table layouts. Corrupt GRUB boot code and a corrupt partition table require different recovery approaches. Never overwrite a disk sector without verified backups and device identity.
+
+
 ### **Q1. Explain the Linux boot process and the important files in each stage.**
 
 **Say this:** "BIOS/UEFI does POST and finds the boot device, GRUB2 loads the kernel and initramfs, the kernel mounts the root filesystem and starts systemd as PID 1, and systemd reaches the default target."
@@ -137,6 +166,18 @@ uname -r ; grubby --default-kernel
 ```
 
 **RHEL 6 difference:** SysV init, /etc/inittab, /boot/grub/grub.conf, runlevels 0–6. RHEL 7/8 use systemd targets and grub.cfg.
+
+### Boot failure symptoms by stage
+
+| Symptom | Investigate first |
+|---|---|
+| `No bootable device` | Firmware boot order, disk visibility, MBR boot code or UEFI ESP/NVRAM |
+| `grub>` / `grub rescue>` | GRUB modules, root/prefix and `/boot` |
+| `dracut-initqueue timeout` | Root UUID, initramfs drivers, LVM and multipath |
+| Kernel panic mounting root | Kernel/initramfs, root device, storage driver |
+| Emergency mode after systemd starts | `/etc/fstab`, failed mounts, filesystem health |
+
+**Secure Boot:** Signed bootloader, kernel and module verification can block startup even when partitions are healthy. Check firmware settings and `mokutil --sb-state` before changing security controls.
 
 ## 1.2 GRUB2 recovery
 
@@ -295,6 +336,22 @@ grub2-mkconfig -o /boot/grub2/grub.cfg
 RHEL 6 only: find the package with rpm -qf /etc/inittab (initscripts), mount the install media in rescue mode, and rpm -ivh --replacepkgs initscripts-\*.rpm or extract the file. RHEL 7/8 do not use inittab; the default is default.target.
 
 # Part 2: Storage, LVM, Filesystems and Swap
+
+### Important storage distinctions
+
+- A partition, LVM physical volume, logical volume and filesystem are different layers. Confirm which one is being resized.
+- SAN multipath devices should be managed via stable `/dev/mapper` WWIDs, not individual `/dev/sdX` paths.
+- LVM metadata archives are not backups of application data.
+- XFS can grow online but cannot shrink. Verify filesystem type before any resize.
+
+```bash
+lsblk -f
+blkid
+pvs -o+pv_uuid
+vgs -o+vg_free
+lvs -a -o+devices
+findmnt -o TARGET,SOURCE,FSTYPE,OPTIONS
+```
 
 ## 2.1 LVM fundamentals
 
@@ -501,6 +558,22 @@ An inode is a data structure storing file metadata (owner, permissions, size, ti
 Realistically: restore from backup/snapshot. If a running process still holds the file open, copy it back from /proc/\<pid>/fd/\<n>. For ext4 you can try extundelete/debugfs after unmounting; XFS has no undelete. State clearly in the interview that prevention (backups, snapshots, restricted rm, alias rm policies) is the real answer.
 
 # Part 3: Networking
+
+### Networking checks often missed
+
+- Verify default gateway, source routing, DNS, and link health separately.
+- A bond showing UP does not prove redundancy: inspect slave link failures and switch-side LACP where relevant.
+- Remote `nmcli` changes can disconnect SSH. Use console access and a tested rollback.
+
+```bash
+ip -br address
+ip route
+ip route get 8.8.8.8
+nmcli -f GENERAL,IP4 device show
+getent hosts example.com
+# If bond0 exists
+cat /proc/net/bonding/bond0
+```
 
 ## 3.1 Configuration on RHEL 8
 
@@ -998,6 +1071,19 @@ smbclient -L //server -U john
 ```
 
 # Part 7: Package Management, Patching and Upgrades
+
+### Patching rollback caveat
+
+`dnf history undo` is not a guaranteed full rollback, especially for kernels and complex dependencies. Keep tested VM snapshots or backups and validate the running kernel after reboot.
+
+```bash
+dnf history list
+dnf history info last
+uname -r
+grubby --default-kernel
+systemctl --failed
+journalctl -b -p err --no-pager
+```
 
 ## 7.1 RPM, YUM and DNF
 
@@ -2730,6 +2816,13 @@ AuthorizedPrincipalsFile /etc/ssh/principals/%u
 # Part 15 (Added): System Hardening, Kernel Parameters and Security Standards
 
 This part teaches hardening from **first principles to advanced controls**, then tests it with real-time scenarios. Commands target **RHEL 8**; values are common baseline recommendations – always validate against your own benchmark version and application needs.
+
+### Hardening rollout exceptions
+
+- `net.ipv4.ip_forward=0` can break routers, hypervisors and container hosts.
+- Strict `rp_filter=1` can break asymmetric or multi-homed routing.
+- Test SSH/PAM changes with a second session and console access before deployment.
+- OpenSCAP scan results are point-in-time evidence; monitor configuration drift.
 
 ## 15.1 Basics: what hardening means
 
