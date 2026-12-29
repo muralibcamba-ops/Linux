@@ -106,6 +106,8 @@
 
 > **Command formatting:** Terminal commands appear in copy-pasteable `bash` blocks. Replace sample device names, paths, hostnames, and IDs before running. Commands that change storage, boot, security, or networking require appropriate validation and a rollback plan.
 
+> **Command safety review (RHEL 6/7/8, BIOS/UEFI, XFS/ext4, LVM/non-LVM, SAN/VM/cloud):** Commands have been reviewed statically for dangerous operations, mismatched platforms and obvious syntax issues. They have **not** been executed against live systems. `#`-commented commands are intentionally disabled until device identity, backups, downtime, release compatibility and rollback are confirmed. Some legacy illustrative examples remain and are **not production runbooks**. Always read the entire variant before copying any block.
+
 # Part 1: Boot Process, GRUB2 and System Recovery
 
 ## 1.1 Boot process (RHEL 7/8)
@@ -141,31 +143,50 @@ systemd-analyze critical-chain
 
 ### **Q1. Explain the Linux boot process and the important files in each stage.**
 
-**Say this:** "BIOS/UEFI does POST and finds the boot device, GRUB2 loads the kernel and initramfs, the kernel mounts the root filesystem and starts systemd as PID 1, and systemd reaches the default target."
+**Choose the boot mode first. These are independent boot paths.**
 
--   **1. BIOS/UEFI** – POST, hardware check, picks boot device. BIOS reads the MBR; UEFI reads the EFI System Partition (ESP).
-
--   **2. Bootloader (GRUB2)** – config is /boot/grub2/grub.cfg (BIOS) or /boot/efi/EFI/redhat/grub.cfg (UEFI). Never edit it directly; edit /etc/default/grub and regenerate.
-
--   **3. Kernel + initramfs** – kernel is /boot/vmlinuz-\*, initramfs is a temporary root with drivers (LVM, multipath, RAID, storage) needed to mount the real root.
-
--   **4. systemd (PID 1)** – reads /etc/systemd/system/default.target, mounts filesystems from /etc/fstab, starts services.
-
--   **5. Login prompt / GUI** – multi-user.target (runlevel 3) or graphical.target (runlevel 5).
-
-**Useful commands:**
+#### Variant A: RHEL 8 on legacy BIOS with an MBR-partitioned disk
+1. BIOS runs POST, selects a boot disk, and reads LBA 0.
+2. The 512-byte MBR contains initial boot code (446 bytes), four partition entries (64 bytes), and the 0x55AA signature (2 bytes).
+3. MBR boot code loads GRUB2 core image; GRUB2 reads its configuration and displays the kernel menu.
+4. GRUB2 loads the kernel and initramfs. Initramfs activates required storage, finds root, and switches to the real root.
+5. `systemd` starts as PID 1 and reaches the configured target.
 
 ```bash
-systemctl get-default  
-systemctl set-default multi-user.target  
-```
-systemd-analyze blame  
-```bash
-journalctl -b -1 # logs of previous boot  
-uname -r ; grubby --default-kernel
+# Run after successful boot
+if [ -d /sys/firmware/efi ]; then echo 'Not BIOS mode'; else echo 'BIOS mode'; fi
+lsblk -o NAME,PTTYPE,FSTYPE,MOUNTPOINTS
+grubby --info=ALL
+systemctl get-default
+journalctl -b -p err --no-pager
 ```
 
-**RHEL 6 difference:** SysV init, /etc/inittab, /boot/grub/grub.conf, runlevels 0–6. RHEL 7/8 use systemd targets and grub.cfg.
+#### Variant B: RHEL 8 on legacy BIOS with GPT
+1. BIOS still executes initial boot code from the protective MBR sector.
+2. GRUB2 core image resides in a dedicated **BIOS Boot Partition** (usually 1 MiB, GPT type `bios_grub`).
+3. GRUB2 loads the kernel/initramfs; root discovery and systemd startup follow.
+
+```bash
+parted -l  # Look for a partition with the bios_grub flag
+lsblk -o NAME,PTTYPE,PARTTYPE,FSTYPE,MOUNTPOINTS
+```
+
+#### Variant C: RHEL 8 on UEFI with GPT (Secure Boot may be enabled)
+1. UEFI firmware initializes hardware and consults its NVRAM boot entries.
+2. Firmware loads the EFI executable from the FAT32 EFI System Partition (ESP), commonly signed shim followed by GRUB2.
+3. GRUB2 reads the relevant configuration/BLS entry, loads the kernel and initramfs.
+4. Initramfs finds root; systemd starts services. **UEFI does not execute legacy MBR boot code.**
+
+```bash
+test -d /sys/firmware/efi && echo 'UEFI mode'
+efibootmgr -v
+findmnt /boot/efi
+ls /boot/loader/entries/
+mokutil --sb-state
+grubby --info=ALL
+```
+
+**RHEL 6 difference:** Legacy GRUB and SysV init (`/boot/grub/grub.conf`, `/etc/inittab`); RHEL 7/8 generally use GRUB2 and systemd. Do not apply RHEL 8 bootloader repair commands to RHEL 6.
 
 ### Boot failure symptoms by stage
 
@@ -183,15 +204,54 @@ uname -r ; grubby --default-kernel
 
 ### **Q2. grub.cfg is deleted or corrupted and the server drops to a "grub>" prompt. How do you recover?**
 
-**Say this:** "I boot from the RHEL ISO into rescue mode, chroot into the installed system, reinstall GRUB (BIOS only) and regenerate grub.cfg."
+**First identify the firmware mode. Do not run BIOS and UEFI recovery commands in the same procedure.** Back up relevant boot files before changes.
 
--   Attach the RHEL 8 ISO (VM: tick Connected / Connect at power on) and set boot order to CD, or use iDRAC/iLO virtual media on physical servers.
-
--   Choose **Troubleshooting → Rescue a Red Hat Enterprise Linux system**, select **1) Continue** to mount the system under /mnt/sysimage.
+#### Variant A: BIOS + MBR bootloader recovery (RHEL 8)
+1. Boot the matching RHEL rescue ISO in **BIOS mode** and choose Troubleshooting → Rescue a Red Hat Enterprise Linux system.
+2. Mount the installed system and chroot as instructed by rescue media. Confirm the boot disk using `lsblk`.
+3. Reinstall BIOS GRUB to the **disk**, not a partition; rebuild the BIOS GRUB config.
 
 ```bash
-chroot /mnt/sysimage  
+chroot /mnt/sysroot  # RHEL 8 rescue default; verify actual mount path
+lsblk -o NAME,SIZE,PTTYPE,MOUNTPOINTS
+grub2-install /dev/sda  # EXAMPLE: verify actual BIOS boot disk first
+grub2-mkconfig -o /boot/grub2/grub.cfg
+grubby --info=ALL
+exit
 ```
+
+**Validate:** firmware boot order, successful reboot, active kernel. **Risk:** `grub2-install` to the wrong disk can make another OS unbootable.
+
+#### Variant B: BIOS + GPT recovery (RHEL 8)
+1. Boot rescue media in BIOS mode; confirm the GPT disk has a BIOS Boot Partition (`bios_grub`).
+2. Chroot and reinstall GRUB to the disk; rebuild the config.
+
+```bash
+parted -l  # Verify bios_grub partition exists
+chroot /mnt/sysroot  # RHEL 8 rescue default; verify actual mount path
+grub2-install /dev/sda  # EXAMPLE disk; confirm identity
+grub2-mkconfig -o /boot/grub2/grub.cfg
+exit
+```
+
+#### Variant C: UEFI + GPT recovery (RHEL 8)
+1. Boot rescue ISO in **UEFI mode**. Confirm the ESP is mounted at `/boot/efi` and contains the expected EFI files.
+2. Check the UEFI NVRAM entry, ESP and installed shim/GRUB EFI packages. Reinstall packages when required. **Do not use BIOS `grub2-install` on UEFI.**
+3. On RHEL 8 systems with a forwarding stub on the ESP, regenerate `/boot/grub2/grub.cfg` rather than overwriting the stub. Verify the installed minor version's supported path before proceeding.
+
+```bash
+chroot /mnt/sysroot  # RHEL 8 rescue default; verify actual mount path
+findmnt /boot/efi
+ls -l /boot/efi/EFI/redhat/
+rpm -q shim-x64 grub2-efi-x64
+dnf reinstall shim-x64 grub2-efi-x64
+grub2-mkconfig -o /boot/grub2/grub.cfg
+efibootmgr -v
+exit
+```
+
+**Validate:** NVRAM boot entry points to the correct EFI loader, Secure Boot status is compatible, and the server boots. If the ESP or boot entry is missing, restore it using the vendor-supported procedure for the exact RHEL minor version.
+
 # BIOS system only:  
 ```bash
 grub2-install /dev/sda  
@@ -236,26 +296,64 @@ grub2-mkconfig -o /boot/grub2/grub.cfg # BIOS
 
 ### **Q5. Server drops into emergency mode after reboot. How do you troubleshoot?**
 
-**Say this:** "I read the journal to see the failing unit – most often a bad /etc/fstab entry, a missing disk, or a corrupted filesystem."
+#### Variant A: `/etc/fstab` references a missing non-LVM filesystem
+1. Read the failing mount unit and compare UUIDs with the block devices.
+2. Correct the UUID/path or temporarily comment out the noncritical entry. Avoid editing the root mount without a rescue plan.
 
 ```bash
-journalctl -xb  
-systemctl --failed  
-mount -o remount,rw /  
-```
-vi /etc/fstab # comment/fix wrong UUID or device  
-```bash
-mount -a # test before reboot  
-systemctl daemon-reload  
-```
-xfs_repair /dev/mapper/rhel-var # unmounted FS only (ext4: fsck -y)  
-```bash
-systemctl default # or reboot
+journalctl -xb --no-pager
+systemctl --failed
+lsblk -f
+blkid
+cat /etc/fstab
+mount -o remount,rw /
+vi /etc/fstab
+mount -a
+systemctl daemon-reload
+systemctl default
 ```
 
--   In the initramfs shell (dracut) read /run/initramfs/rdsosreport.txt. Example error "/sysroot does not seem to be an OS tree, os-release missing" means root FS content is damaged or the wrong root is being mounted: remount /sysroot rw, check /sysroot/etc/os-release (it is a symlink to ../usr/lib/os-release) and restore it.
+#### Variant B: `/etc/fstab` references an LVM logical volume
+1. Confirm the underlying PVs and multipath devices are visible.
+2. Activate the VG/LV; only then test the filesystem mount. Do not recreate PV metadata unless following a verified recovery plan.
 
--   Best practice: add nofail for non-critical mounts so a missing data disk does not stop boot.
+```bash
+lsblk -f
+pvs -a
+vgs
+lvs -a -o+devices
+vgchange -ay
+findmnt -a
+journalctl -xb --no-pager
+```
+
+#### Variant C: XFS corruption on a data filesystem
+1. Stop writers and unmount the affected XFS filesystem. Fix storage I/O failures first.
+2. Run a **no-modify** check; use repair only with a verified backup and unmounted filesystem.
+
+```bash
+findmnt -no SOURCE,FSTYPE /data
+umount /data
+xfs_repair -n /dev/mapper/datavg-datalv  # EXAMPLE device
+# After backup and approval, only if repair is required:
+xfs_repair /dev/mapper/datavg-datalv
+mount /data
+```
+
+#### Variant D: ext4 corruption on a data filesystem
+1. Stop writers and unmount the ext4 filesystem.
+2. Run `e2fsck` in read-only/no-change mode first; perform repairs with backup and approval.
+
+```bash
+findmnt -no SOURCE,FSTYPE /data
+umount /data
+e2fsck -fn /dev/sdb1  # EXAMPLE ext4 partition
+# After backup and approval:
+e2fsck -f /dev/sdb1
+mount /data
+```
+
+**Root filesystem exception:** use rescue media so root is not actively mounted for repair. Never run XFS/ext4 repair against a mounted, writable filesystem.
 
 ### **Q6. Root password is lost. How do you reset it on RHEL 8?**
 
@@ -277,31 +375,66 @@ exit ; exit # system relabels and reboots
 
 ### **Q7. Kernel panic after patching or reboot. How do you recover (RHEL 8)?**
 
-**Say this:** "First try the previous kernel from the GRUB menu; if that works, I investigate and rebuild initramfs or reinstall the bad kernel."
-
--   **Approach 1:** at GRUB choose an older kernel entry (Advanced options). Set it default with grubby --set-default /boot/vmlinuz-\<version>.
-
--   **Approach 2:** if all kernels fail, boot rescue ISO (or append rd.break / systemd.unit=emergency.target to the kernel line), then:
+#### Variant A: BIOS boot, older kernel works
+1. Select the previous working kernel from GRUB.
+2. Inspect `/boot` space and kernel package integrity. Rebuild the failed kernel's initramfs only after identifying its version.
 
 ```bash
-mount -o remount,rw /sysroot ; chroot /sysroot  
-lsblk ; blkid # check disks, UUIDs  
-dracut -f --kver <version> # rebuild initramfs (mkinitrd is obsolete)  
-dnf reinstall kernel-core kernel-modules kernel  
-grub2-mkconfig -o /boot/grub2/grub.cfg
+uname -r
+df -h /boot
+grubby --info=ALL
+rpm -q kernel-core
+# Example: replace VERSION with the installed target kernel version
+dracut -f --kver VERSION
+grubby --default-kernel
 ```
 
--   Typical causes: missing/corrupt initramfs, full /boot, wrong root= or LVM name, missing storage driver, SELinux mislabel (selinux=0 temporarily, then touch /.autorelabel), hardware/memory fault.
+#### Variant B: UEFI boot, older kernel works
+1. Select the previous kernel. Check Secure Boot status and the signed kernel/module chain.
+2. Inspect BLS entries and initramfs; do not use BIOS `grub2-install`.
 
--   Configure kdump (kexec-tools, crashkernel=auto, systemctl enable --now kdump) so the vmcore in /var/crash can be analysed with the crash utility.
+```bash
+test -d /sys/firmware/efi && echo UEFI
+mokutil --sb-state
+efibootmgr -v
+ls /boot/loader/entries/
+grubby --info=ALL
+df -h /boot
+```
 
--   Prevention: keep 2–3 kernels (installonly_limit in /etc/dnf/dnf.conf), keep /boot ≥ 1 GB, take a VM snapshot before patching.
+#### Variant C: No kernel boots, root LV on LVM
+1. Boot matching rescue media, confirm PV/VG/LV visibility and storage paths.
+2. Chroot only after the correct root is mounted; rebuild initramfs for an installed kernel.
+
+```bash
+lsblk -f
+pvs
+vgs
+lvs
+vgchange -ay
+# In the installed-system chroot, after confirming the target kernel:
+dracut -f --kver VERSION
+```
+
+#### Variant D: No kernel boots, root is a non-LVM partition
+1. Boot rescue media, confirm the root partition UUID and filesystem type.
+2. Check the kernel's `root=` argument and storage drivers; rebuild initramfs in the installed-system chroot.
+
+```bash
+lsblk -f
+blkid
+grubby --info=ALL
+# In the installed-system chroot:
+dracut -f --kver VERSION
+```
+
+**Rollback:** A tested VM snapshot can restore a virtual server rapidly; a physical server needs tested image/backup recovery. Preserve crash evidence (`/var/crash`, console output) before destructive changes.
 
 ### **Q8. MBR is corrupted (BIOS server shows "Operating system not found"). How do you fix it?**
 
--   Boot rescue ISO, mount the system, chroot /mnt/sysimage, run grub2-install /dev/sda then grub2-mkconfig -o /boot/grub2/grub.cfg.
+-   Boot rescue ISO, mount the system, chroot /mnt/sysroot  # RHEL 8 rescue default; verify actual mount path, run grub2-install /dev/sda then grub2-mkconfig -o /boot/grub2/grub.cfg.
 
--   Prevention – back up the MBR: dd if=/dev/sda of=/root/mbr.bak bs=512 count=1; restore only the boot code with dd if=/root/mbr.bak of=/dev/sda bs=446 count=1 (keeps the partition table intact).
+-   Prevention – back up the MBR: dd if=/dev/sda of=/root/mbr.bak bs=512 count=1; restore only the boot code with # BIOS ONLY, destructive boot-code restore: dd if=/root/mbr.bak of=/dev/sda bs=446 count=1 (keeps the partition table intact).
 
 -   GPT disks: gdisk stores a backup table; use sgdisk -b /root/gpt.bak /dev/sda.
 
@@ -376,6 +509,50 @@ pvs ; vgs ; lvs ; lsblk
 
 ### **Q14. How do you extend a filesystem online?**
 
+#### Variant A: XFS on LVM, VG already has free extents
+```bash
+findmnt -no SOURCE,FSTYPE /data
+vgs
+lvs
+lvextend -L +5G /dev/datavg/datalv
+xfs_growfs /data
+df -hT /data
+```
+
+#### Variant B: ext4 on LVM, VG already has free extents
+```bash
+findmnt -no SOURCE,FSTYPE /data
+vgs
+lvs
+lvextend -L +5G /dev/datavg/datalv
+resize2fs /dev/datavg/datalv
+df -hT /data
+```
+
+#### Variant C: XFS on a non-LVM partition after the virtual disk is expanded
+1. Confirm backup and the disk's new size. Grow the **correct partition** first (example: partition 1 of `/dev/sdb`).
+2. Grow the mounted XFS filesystem.
+
+```bash
+lsblk -f
+sudo growpart /dev/sdb 1
+sudo xfs_growfs /data
+df -hT /data
+```
+
+#### Variant D: ext4 on a non-LVM partition after the virtual disk is expanded
+1. Confirm the partition and backup, then grow the partition.
+2. Grow ext4 on the partition device.
+
+```bash
+lsblk -f
+sudo growpart /dev/sdb 1
+sudo resize2fs /dev/sdb1
+df -hT /data
+```
+
+**Physical SAN LUN:** rescan the LUN/path first, then follow the applicable LVM or non-LVM procedure above. **Never** run both XFS and ext4 resize tools on the same filesystem. Partition changes can require a reboot if the kernel cannot reread the table.
+
 # New disk added:  
 ```bash
 pvcreate /dev/sdc ; vgextend datavg /dev/sdc  
@@ -394,7 +571,43 @@ resize2fs /dev/datavg/datalv # ext4
 
 ### **Q15. Can you shrink a filesystem? What about XFS?**
 
-**Say this:** "XFS cannot be shrunk; ext4 can, but offline. For XFS I back up, recreate a smaller LV and restore."
+#### Variant A: ext4 on LVM (offline shrink)
+1. Confirm a verified backup and stop application writes. Unmount ext4.
+2. Run a filesystem check, then use `lvreduce -r` to shrink filesystem and LV together. Ensure the new size exceeds actual data usage.
+
+```bash
+findmnt -no SOURCE,FSTYPE /data
+umount /data
+e2fsck -f /dev/datavg/datalv
+lvreduce -r -L 5G /dev/datavg/datalv
+mount /data
+df -hT /data
+```
+
+#### Variant B: XFS on LVM (cannot shrink)
+1. Back up the data with ACLs/xattrs and application consistency.
+2. Create a **new smaller LV**, format it XFS, restore data, update mount references and cut over in a maintenance window. Remove the old LV only after validation.
+
+```bash
+findmnt -no SOURCE,FSTYPE /data
+xfs_info /data
+# No xfs_shrink command exists. Plan new LV + backup/restore.
+```
+
+#### Variant C: ext4 on a non-LVM partition (offline shrink)
+1. Back up, unmount and check ext4.
+2. Shrink the ext4 filesystem **before** shrinking the partition end. Use a partition editor with the exact new end sector; verify the partition start does not change.
+
+```bash
+umount /data
+e2fsck -f /dev/sdb1
+resize2fs /dev/sdb1 20G
+# Resize the partition boundary separately using a reviewed partition plan.
+e2fsck -fn /dev/sdb1
+```
+
+#### Variant D: XFS on a non-LVM partition (cannot shrink)
+Back up and restore into a newly created smaller partition/filesystem. XFS cannot be shrunk in place regardless of whether LVM is used.
 
 # ext4 only:  
 ```bash
@@ -409,11 +622,33 @@ Always take a backup/snapshot first. Root (/) on XFS cannot be shrunk without re
 
 ### **Q16. XFS vs ext4 – which is the default in RHEL 8 and why?**
 
--   **XFS** (default since RHEL 7): scales to very large files/filesystems (up to 1 PiB supported on RHEL 8 per vendor docs), good parallel I/O, fast crash recovery, cannot shrink. Repair: xfs_repair.
+#### Variant A: XFS
+- Default filesystem for many RHEL 7/8 installations; suited to large filesystems and parallel I/O.
+- Grows while mounted; cannot shrink. For corruption, unmount and use `xfs_repair -n` before considering repair.
 
--   **ext4**: can shrink, mature tooling, good for small to medium volumes. Repair: fsck.ext4/e2fsck.
+```bash
+xfs_info /data
+xfs_growfs /data
+# Unmounted filesystem only:
+xfs_repair -n /dev/datavg/datalv
+```
 
--   Check type: df -hT, lsblk -f.
+#### Variant B: ext4
+- General-purpose journaling filesystem with offline shrinking support.
+- Online growth is supported; offline repair uses `e2fsck` on an unmounted filesystem.
+
+```bash
+tune2fs -l /dev/sdb1 | head
+resize2fs /dev/sdb1
+# Unmounted filesystem only:
+e2fsck -fn /dev/sdb1
+```
+
+**Identify the actual filesystem before choosing any command:**
+```bash
+lsblk -f
+findmnt -no SOURCE,FSTYPE /data
+```
 
 ### **Q17. A VG has no free space and you must replace a disk – how?**
 
@@ -431,7 +666,7 @@ pvremove /dev/sdY
 
 -   The new PV must be at least as large as the used extents on the old PV.
 
--   If the old disk has failed (missing PV): vgreduce --removemissing --force myvg after restoring from backup/mirror.
+-   If the old disk has failed (missing PV): # DATA-LOSS RISK: only after verified recovery: vgreduce --removemissing --force myvg after restoring from backup/mirror.
 
 ### **Q18. A logical volume was deleted by mistake. How do you restore it?**
 
@@ -456,7 +691,7 @@ lsof /data ; fuser -vm /data # who uses it
 umount /data  
 dmsetup info -c ; dmsetup ls --tree # holders (multipath, kpartx)  
 ```
-lvremove /dev/datavg/datalv
+# DESTRUCTIVE: lvremove /dev/datavg/datalv
 
 ### **Q20. How do you move a VG to another server?**
 
@@ -474,7 +709,7 @@ vgchange -ay datavg ; mount /dev/datavg/datalv /data
 
 ```bash
 lvcreate -s -n snap1 -L 2G /dev/datavg/datalv  
-lvconvert --merge /dev/datavg/snap1 # roll back  
+# ROLLBACK / DATA REPLACEMENT: lvconvert --merge /dev/datavg/snap1  
 ```
 lvremove /dev/datavg/snap1 # discard
 
@@ -484,21 +719,43 @@ Use before patching or database changes; the snapshot size must be large enough 
 
 ### **Q22. A storage team presented a new LUN. How do you scan and use it without reboot?**
 
+#### Variant A: Physical server with Fibre Channel SAN and multipath
+1. Confirm zoning, LUN masking and WWID with the storage team.
+2. Rescan SCSI hosts, verify all paths and the multipath map. Create a PV on the **multipath device**, not an individual path.
+
 ```bash
-for h in /sys/class/scsi_host/host*/scan; do echo "- - -" > $h; done  
-rescan-scsi-bus.sh # sg3_utils  
-lsblk ; lsscsi  
-multipath -ll ; multipath -v2  
-pvcreate /dev/mapper/mpatha ; vgextend ...
+for h in /sys/class/scsi_host/host*/scan; do echo '- - -' > "$h"; done
+lsscsi
+multipath -ll
+lsblk -f
+# Only after verifying a new, unused multipath map:
+# pvcreate /dev/mapper/mpatha
 ```
 
--   Find WWPN: cat /sys/class/fc_host/host\*/port_name.
+#### Variant B: VMware virtual machine with a newly attached virtual disk
+1. Confirm the correct VMDK and controller in vCenter. Rescan guest SCSI and identify the new disk by size/serial.
+2. Decide whether to use a whole-disk PV, a partitioned PV or a non-LVM filesystem; do not assume SAN multipath is required.
 
--   Resize an online multipath device: rescan each path (echo 1 > /sys/block/sdX/device/rescan), multipathd resize map mpatha, then pvresize.
+```bash
+for h in /sys/class/scsi_host/host*/scan; do echo '- - -' > "$h"; done
+lsblk -o NAME,SIZE,MODEL,SERIAL,FSTYPE,MOUNTPOINTS
+udevadm settle
+```
 
--   Map LUN to filesystem: multipath -ll, pvs -o+pv_uuid, lsblk.
+#### Variant C: Cloud VM with an expanded existing disk
+1. Expand the managed disk in the cloud console; confirm the guest sees the new capacity.
+2. For **LVM on a partition**, grow the partition, then `pvresize`, LV and filesystem. For **non-LVM**, grow the partition and filesystem only.
 
--   Config: /etc/multipath.conf (mpathconf --enable), service multipathd. Use user_friendly_names and blacklist local disks.
+```bash
+lsblk -f
+# Example for LVM PV on partition 2 of /dev/sda:
+growpart /dev/sda 2
+pvresize /dev/sda2
+vgs
+# Then use the XFS or ext4 LVM-specific growth steps in Q14.
+```
+
+**Risk:** `pvcreate` and `mkfs` overwrite metadata. Never run them on an existing data LUN merely because it is newly presented to a host.
 
 ## 2.3 Swap, /boot and inodes
 
@@ -531,17 +788,82 @@ vm.swappiness (0–100, default 60) controls how aggressively the kernel moves a
 
 ### **Q25. How do you increase the /boot partition size?**
 
-If /boot is a standard partition and the disk is partitioned (not LVM), the safe way is: take a snapshot/backup, shrink the previous partition or add space, recreate /boot larger, restore data, update fstab UUID, run grub2-install (BIOS) and dracut -f. Simpler alternative: remove old kernels (dnf remove --oldinstallonly --setopt installonly_limit=2 kernel) and set installonly_limit=3.
+#### Variant A: BIOS physical server with a separate non-LVM `/boot` partition
+1. Confirm the partition map and a bootable image backup.
+2. Prefer cleaning obsolete kernels. If repartitioning is necessary, use rescue media, restore `/boot`, verify `/etc/fstab`, and reinstall **BIOS GRUB** to the correct disk.
+
+```bash
+findmnt /boot
+lsblk -f
+df -h /boot
+rpm -q kernel-core
+# BIOS rescue chroot only, after verified partition changes:
+# grub2-install /dev/sda
+# grub2-mkconfig -o /boot/grub2/grub.cfg
+```
+
+#### Variant B: UEFI physical server with ESP and separate `/boot`
+1. Identify whether **ESP (`/boot/efi`)** or Linux **`/boot`** is full; they are different partitions.
+2. For ESP issues, protect signed EFI files and NVRAM entries. For `/boot` issues, remove obsolete kernels or rebuild the partition from backup. Do not use BIOS `grub2-install`.
+
+```bash
+findmnt /boot
+findmnt /boot/efi
+df -h /boot /boot/efi
+efibootmgr -v
+rpm -q kernel-core
+```
+
+#### Variant C: VMware/cloud VM
+1. Take an application-consistent backup or snapshot, inspect the partition adjacency and disk layout.
+2. Expanding the virtual disk alone does **not** automatically enlarge `/boot`. Repartitioning may require rescue media or a new boot disk; test the reboot before closing the change.
+
+```bash
+lsblk -o NAME,SIZE,PTTYPE,FSTYPE,MOUNTPOINTS
+parted -l
+df -h /boot
+```
 
 ### **Q26. Disk is full but df -h and du disagree, or "No space left" while space exists. Why?**
 
--   **Deleted but open files:** lsof +L1 or lsof \| grep deleted; restart the process or truncate: : > /proc/\<pid>/fd/\<n>.
+#### Variant A: XFS is full but `du` is smaller than `df`
+Deleted-but-open files or hidden files under a mount are common. XFS allocates inodes dynamically, so do not assume an ext4-style fixed inode table.
 
--   **Inode exhaustion:** df -i; find directories with many small files (find / -xdev -type f \| cut -d/ -f2 \| sort \| uniq -c).
+```bash
+df -hT /data
+df -i /data
+lsof +L1 | grep /data
+du -xhd1 /data
+```
 
--   **Reserved blocks (ext4)** or a mount hidden under another mount.
+#### Variant B: ext4 reports `No space left` despite available-looking space
+Check both blocks and **fixed inode exhaustion**, as well as reserved blocks. Do not change reserved-block percentages without a capacity plan.
 
--   Find big files: du -xh / --max-depth=1 \| sort -h, find / -xdev -size +500M.
+```bash
+df -hT /data
+df -i /data
+tune2fs -l /dev/sdb1 | grep -E 'Block count|Reserved block count|Inode count|Free inodes'
+find /data -xdev -type f | wc -l
+```
+
+#### Variant C: LVM thin pool is full
+A thin-pool data or metadata exhaustion is distinct from filesystem block exhaustion. Check thin-pool usage before attempting a filesystem repair.
+
+```bash
+lvs -a -o lv_name,lv_size,segtype,data_percent,metadata_percent
+vgs
+journalctl -k -p err --no-pager
+```
+
+#### Variant D: Non-LVM disk or partition is full
+Check the actual mount, partition size, open deleted files and underlying device capacity. Do not run `lvextend` on a non-LVM filesystem.
+
+```bash
+findmnt -no SOURCE,FSTYPE /data
+lsblk -f
+df -hT /data
+lsof +L1
+```
 
 ### **Q27. What are inodes?**
 
@@ -842,7 +1164,7 @@ touch /.autorelabel && reboot # full relabel
 
 -   SSH: PermitRootLogin no in sshd_config, then systemctl reload sshd.
 
--   Lock password: passwd -l root (or usermod -L root); shell /sbin/nologin; remove tty entries in /etc/securetty for console.
+-   Lock password: # ONLY WITH TESTED SUDO/BREAK-GLASS ACCESS: passwd -l root (or usermod -L root); shell /sbin/nologin; remove tty entries in /etc/securetty for console.
 
 -   Keep break-glass access (console + sudo user) before disabling.
 
@@ -933,11 +1255,11 @@ PasswordAuthentication no
 ### **Q55. How do you set an SSH idle timeout (auto logout)?**
 
 # /etc/ssh/sshd_config  
-ClientAliveInterval 300 # seconds (not "15m")  
+ClientAliveInterval 300 # seconds; timeout is not always simply interval x count  
 ClientAliveCountMax 3 # disconnect after 3 missed replies = 900 s (15 min)  
 # Shell level: TMOUT=900 ; readonly TMOUT ; export TMOUT in /etc/profile.d/tmout.sh
 
-**Formula:** timeout = interval × count. Correct the common mistake of writing 15m – sshd expects seconds (time suffixes are accepted in newer versions but the product is still interval × count).
+**Caution:** ClientAlive settings detect unresponsive SSH clients; they are not a guaranteed interactive idle-session timeout. For shell inactivity use a separately tested TMOUT policy. Correct the common mistake of writing 15m – sshd expects seconds (time suffixes are accepted in newer versions but the product is still interval × count).
 
 ### **Q56. How do you troubleshoot an SSH connection problem?**
 
@@ -966,7 +1288,7 @@ ClientAliveCountMax 3 # disconnect after 3 missed replies = 900 s (15 min)
 dnf install nfs-utils  
 mkdir /data ; vi /etc/exports  
 ```
-/data 10.10.10.0/24(rw,sync,no_root_squash)  
+/data 10.10.10.0/24(rw,sync,root_squash)  
 ```bash
 systemctl enable --now nfs-server  
 exportfs -rav ; exportfs -v  
@@ -981,16 +1303,16 @@ mount -t nfs -o vers=4.2 nfsserver:/data /mnt
 nfsserver:/data /mnt nfs defaults,\_netdev,vers=4.2 0 0  
 # Temporary export without editing /etc/exports:  
 ```bash
-exportfs -o rw,async 192.168.1.51:/data
+exportfs -o rw,sync,root_squash 192.168.1.51:/data
 ```
 
-### **Q58. Explain exports options: ro/rw, root_squash, no_root_squash, all_squash, sync/async, etc.**
+### **Q58. Explain exports options: ro/rw, root_squash, root_squash, all_squash, sync/async, etc.**
 
 | **Option**             | **Meaning**                                                                                                      |
 |------------------------|------------------------------------------------------------------------------------------------------------------|
 | ro / rw                | Read-only (default) / read-write                                                                                 |
 | root_squash (default)  | Client root is mapped to the anonymous user (nfsnobody/nobody) – prevents remote root access                     |
-| no_root_squash         | Client root keeps root privileges on the export – security risk, use only with good reason                       |
+| root_squash         | Client root keeps root privileges on the export – security risk, use only with good reason                       |
 | all_squash             | All client UIDs/GIDs mapped to the anonymous user; useful for public shares                                      |
 | sync (default) / async | sync replies after data is committed to disk (safe); async replies earlier (faster, data loss if server crashes) |
 | wdelay / no_wdelay     | Delay disk writes hoping for related writes (default wdelay)                                                     |
@@ -1097,7 +1419,7 @@ rpm -qR pkg # dependencies
 rpm -Uvh pkg.rpm ; rpm -ivh pkg.rpm ; rpm -e pkg  
 rpm -V pkg ; rpm -Va # verify files  
 rpm --rebuilddb # rebuild corrupted RPM DB  
-dnf install|remove|update|upgrade pkg ; dnf history ; dnf history undo <id>  
+dnf install pkg  # choose exactly one DNF action ; dnf history ; dnf history undo <id>  
 dnf repolist -v ; dnf provides */sshd_config ; dnf info pkg  
 dnf module list ; dnf module enable nodejs:18  
 dnf clean all ; dnf makecache  
@@ -1293,7 +1615,7 @@ ps -eo pid,ppid,stat,pcpu,pmem,cmd --sort=-pcpu \| head
 
 -   Restart/tune leaking processes (JVM heap, DB buffers), reduce vm.swappiness if appropriate, add swap temporarily (see Q23), then add RAM or right-size the VM.
 
--   Clear page cache only for testing: sync; echo 3 > /proc/sys/vm/drop_caches – cache is normally harmless and is reclaimed automatically.
+-   Clear page cache only for testing: sync; # DIAGNOSTIC ONLY: echo 3 > /proc/sys/vm/drop_caches – cache is normally harmless and is reclaimed automatically.
 
 ### **Q76. What are Linux process states? What is "D" state? How do you kill a zombie?**
 
@@ -1378,7 +1700,7 @@ The root directory / is the nameless base of the Linux directory tree – every 
 sync ; echo 1 \> /proc/sys/vm/drop_caches # page cache  
 ```bash
 echo 2 > /proc/sys/vm/drop_caches # dentries and inodes  
-echo 3 > /proc/sys/vm/drop_caches # both  
+# DIAGNOSTIC ONLY: echo 3 > /proc/sys/vm/drop_caches # both  
 free -m
 ```
 
@@ -1411,7 +1733,8 @@ dnf install kexec-tools
 ```bash
 grubby --update-kernel=ALL --args="crashkernel=auto" # or crashkernel=256M  
 systemctl enable --now kdump ; kdumpctl status  
-echo c > /proc/sysrq-trigger # TEST ONLY: forces a crash  
+# DESTRUCTIVE CRASH TEST - do not run on production:
+# echo c > /proc/sysrq-trigger  
 ```
 crash /usr/lib/debug/lib/modules/$(uname -r)/vmlinux /var/crash/\<dir>/vmcore
 
@@ -1520,7 +1843,7 @@ grub2-install /dev/sdb # if the disk contains the bootloader (BIOS), or copy the
 
 -   Email alerts: MAILADDR root in /etc/mdadm.conf and systemctl enable --now mdmonitor.
 
--   If the array will not assemble: mdadm --assemble --scan or mdadm --assemble --force /dev/md0 /dev/sd\[bc\]1.
+-   If the array will not assemble: mdadm --assemble --scan or # DATA-LOSS RISK: specialist recovery only: mdadm --assemble --force /dev/md0 /dev/sd\[bc\]1.
 
 -   Expand: replace disks with larger ones one by one, mdadm --grow /dev/md0 --size=max, then pvresize/xfs_growfs.
 
@@ -1556,7 +1879,8 @@ perccli64 /c0 show # controller, VD and PD summary
 perccli64 /c0/vall show ; perccli64 /c0/eall/sall show # virtual and physical drives  
 perccli64 /c0/e32/s2 start locate # blink the LED (stop locate to turn off)  
 perccli64 /c0/fall show # foreign configuration  
-perccli64 /c0/fall import # import (or: /c0/fall delete to clear)  
+# Never bulk-import/clear foreign RAID configuration without controller/array verification:
+# perccli64 /c0/fall import  
 perccli64 /c0/e32/s2 show rebuild # rebuild progress  
 perccli64 /c0/e32/s2 insert dg=0 array=0 row=0 # manual replace-missing if not auto  
 perccli64 /c0/e32/s3 add hotsparedrive dgs=0 # create a dedicated hot spare  
@@ -1605,7 +1929,7 @@ ssacli ctrl slot=0 array A add drives=1I:1:6 # (for expansion; not for replaceme
 
 -   Check if one disk only "failed" transiently (cable/backplane/slot issue): reseat, check foreign configuration and try to import or mark the disk "Online" per vendor guidance – last resort and risky.
 
--   Otherwise recreate the array and **restore from backup** or snapshot; for software RAID try mdadm --assemble --force followed by an immediate backup.
+-   Otherwise recreate the array and **restore from backup** or snapshot; for software RAID try # DATA-LOSS RISK: specialist recovery only: mdadm --assemble --force followed by an immediate backup.
 
 -   Lesson to mention: RAID is not a backup; use RAID 6/10, hot spares and tested restores.
 
@@ -1722,7 +2046,7 @@ dnf install -y http://satellite.example.com/pub/katello-ca-consumer-latest.noarc
 ```
 # or use the Global Registration template (Hosts \> Register Host in Satellite 6.9+), which generates a curl command with an activation key  
 ```bash
-curl -sS --insecure 'https://satellite.example.com/register?activation_keys=AK-RHEL8-Prod&location_id=2&organization_id=1&update_packages=false' -H 'Authorization: Bearer <token>' | bash  
+curl -fsS 'https://satellite.example.com/register?activation_keys=AK-RHEL8-Prod&location_id=2&organization_id=1&update_packages=false' -H 'Authorization: Bearer <token>' | bash  
 ```
 # 2) Manual registration  
 ```bash
@@ -1916,7 +2240,7 @@ mount -a -t nfs4 ; findmnt /apps/app042 # remount after the server is back
   
 # If the client RPC layer is wedged  
 ```bash
-systemctl restart rpc-statd nfs-client.target
+# Avoid restarting NFS client targets with active mounts; resolve server/network first
 ```
 
 **Warning:** Do not run umount -f or -l blindly on a share with applications writing to it: pending writes can be lost. Coordinate with the application team, and prefer fixing the server.
@@ -1935,17 +2259,31 @@ systemctl restart rpc-statd nfs-client.target
 
 ### **S2. A filesystem suddenly became read-only on a production server. What do you do?**
 
--   **Confirm:** mount \| grep " ro,", touch /data/x gives Read-only file system; dmesg -T \| tail -50.
+#### Variant A: XFS filesystem becomes unavailable or shuts down after I/O errors
+1. Preserve logs, check SAN/multipath or local disk errors, and stop writers.
+2. Repair storage first. Unmount XFS and run `xfs_repair -n` before considering an actual repair.
 
--   Sample log: XFS (dm-3): Log I/O Error Detected. Shutting down filesystem or EXT4-fs error ... Remounting filesystem read-only.
+```bash
+journalctl -k -p err --no-pager
+findmnt -no SOURCE,FSTYPE,OPTIONS /data
+multipath -ll  # SAN-backed host only
+umount /data
+xfs_repair -n /dev/mapper/datavg-datalv  # example
+```
 
--   **Causes:** SAN/LUN path failure (all multipath paths down), storage array issue, disk or controller error, filesystem corruption, full journal, VM datastore latency/snapshot issue.
+#### Variant B: ext4 remounts read-only after errors
+1. Check `EXT4-fs` errors, the disk path and `errors=remount-ro` behavior.
+2. Unmount, run `e2fsck -fn`, and perform repairs only after backup/approval.
 
--   **Check storage path:** multipath -ll (look for failed faulty paths), systemctl status multipathd, lsscsi, HBA logs in /var/log/messages.
+```bash
+journalctl -k --no-pager | grep -i ext4
+findmnt -no SOURCE,FSTYPE,OPTIONS /data
+umount /data
+e2fsck -fn /dev/sdb1  # example
+```
 
--   **Fix:** restore the underlying path/LUN first, stop applications, unmount, repair (xfs_repair /dev/mapper/vg-lv or fsck -y for ext4), mount, restart applications. For a root FS use rescue mode.
-
--   **Prevent:** multipath with no_path_retry tuned, alerting on path failures, regular backups, errors=remount-ro awareness for ext4.
+#### Variant C: Root filesystem affected
+Do not attempt an offline repair while running from that root. Boot matching rescue media, identify XFS versus ext4 and LVM versus non-LVM, then follow the corresponding **offline** procedure above.
 
 # Sample multipath output with a failed path  
 mpatha (360060e80...) dm-3 HITACHI,OPEN-V  
@@ -1956,13 +2294,43 @@ size=500G features='1 queue_if_no_path' hwhandler='0' wp=rw
 
 ### **S3. After a SAN or VMware change, the server no longer shows its volume group and the application mount is missing. How do you recover?**
 
--   **Symptom:** vgs shows nothing or WARNING: Couldn't find device with uuid ...; boot drops to emergency mode because of the fstab entry.
+#### Variant A: Physical SAN host with missing multipath LUN and LVM VG
+1. Verify zoning, masking, HBA WWPN and multipath WWID with storage team.
+2. Rescan and verify paths; then rescan LVM and activate the VG. Do not recreate a PV unless a confirmed metadata recovery requires it.
 
--   **Investigate:** lsblk, multipath -ll, pvs -a, pvscan --cache, lvmdevices//etc/lvm/lvm.conf filters, /etc/multipath/wwids, whether the LUN is presented to the right host/WWPN, and whether the disk was re-signatured (clone/snapshot).
+```bash
+lsscsi
+multipath -ll
+pvs -a
+vgs
+pvscan --cache
+vgchange -ay
+lvs -a -o+devices
+```
 
--   **Fix:** rescan SCSI (rescan-scsi-bus.sh), pvscan --cache, vgscan, vgchange -ay; if the PV UUID is missing use pvcreate -ff --uuid \<uuid> --restorefile /etc/lvm/backup/vg /dev/mapper/mpathX then vgcfgrestore (only after confirming the disk contents are intact).
+#### Variant B: VMware VM with a missing VMDK-backed VG
+1. Check the VM configuration, VMDK attachment, SCSI controller, datastore and snapshot chain in vCenter.
+2. Rescan guest SCSI; confirm disk identity and VG visibility. Do not `pvcreate` on an existing data disk.
 
--   **Prevent:** change records for SAN zoning/presentation, keep /etc/lvm/backup copies off-host, use nofail in fstab.
+```bash
+for h in /sys/class/scsi_host/host*/scan; do echo '- - -' > "$h"; done
+lsblk -o NAME,SIZE,MODEL,SERIAL,FSTYPE
+pvs -a
+vgscan
+vgchange -ay
+```
+
+#### Variant C: Non-LVM filesystem missing after disk presentation change
+1. Confirm the actual partition/UUID and mount source.
+2. Repair the presentation or `/etc/fstab` entry, then mount. No LVM commands are needed.
+
+```bash
+lsblk -f
+blkid
+cat /etc/fstab
+mount -a
+findmnt -a
+```
 
 # Sample output  
 # vgs  
@@ -2003,28 +2371,31 @@ Real screenshots are specific to your hardware and VM platform; take them from y
 
 ### **B1. After patching, the server boots into the OLD kernel, or the new kernel entry is missing from the GRUB menu.**
 
-**GRUB menu as seen on the console (RHEL 8, illustrative):**
-
-Red Hat Enterprise Linux (4.18.0-553.el8_10.x86_64) 8.10 (Ootpa)  
-\* Red Hat Enterprise Linux (4.18.0-513.9.1.el8_9.x86_64) 8.9 (Ootpa)  
-Red Hat Enterprise Linux (0-rescue-4f3c...) 8.9 (Ootpa)  
-  
-Use the ^ and v keys to change the selection.  
-Press 'e' to edit the selected item, or 'c' for a command-line.
-
--   **Investigate after login:** uname -r, grubby --default-kernel, grubby --info=ALL \| grep -E "^kernel\|^title", ls /boot/loader/entries/, rpm -q kernel-core, df -h /boot.
-
--   **Typical causes:** default entry saved to an older kernel (saved_entry in /boot/grub2/grubenv), /boot was full so the kernel install failed halfway, the BLS entry was not created, or GRUB_DEFAULT pinned.
-
--   **Fix:**
+#### Variant A: BIOS/GRUB2 server boots the old kernel
+1. Check installed kernel RPMs, `/boot` space and default kernel.
+2. Select the tested new kernel only after confirming its files exist.
 
 ```bash
-grubby --set-default /boot/vmlinuz-4.18.0-553.el8_10.x86_64  
-grub2-editenv list # saved_entry=...  
-dnf reinstall kernel-core-4.18.0-553.el8_10 # if /boot was full or the entry is missing  
-grub2-mkconfig -o /boot/grub2/grub.cfg # BIOS (UEFI: /boot/efi/EFI/redhat/grub.cfg)  
+uname -r
+df -h /boot
+rpm -q kernel-core
+grubby --info=ALL
+grubby --default-kernel
+# After confirming exact path:
+# grubby --set-default /boot/vmlinuz-VERSION
 ```
-reboot
+
+#### Variant B: UEFI/GRUB2 server boots the old kernel
+1. Verify firmware entry and ESP separately from `/boot` and BLS entries.
+2. Check signed boot components when Secure Boot is enabled. Avoid overwriting the ESP's forwarding config.
+
+```bash
+efibootmgr -v
+mokutil --sb-state
+findmnt /boot/efi
+ls /boot/loader/entries/
+grubby --info=ALL
+```
 
 ### **B2. Server hangs at boot with "A start job is running for /dev/disk/by-uuid/... (1min 30s / 1min 30s)" and then drops into emergency mode.**
 
@@ -2069,14 +2440,37 @@ dracut:/#
 
 ### **B4. The server will not boot after a failed kernel update; all kernels panic. How do you recover with minimal risk?**
 
-Kernel panic - not syncing: VFS: Unable to mount root fs on unknown-block(0,0)  
-CPU: 0 PID: 1 Comm: swapper/0 Not tainted 4.18.0-553.el8_10.x86_64 #1
+#### Variant A: BIOS server, all kernels panic
+1. Boot BIOS-mode rescue media and confirm the boot disk and `/boot`.
+2. Check root device, kernel packages and initramfs. Reinstall BIOS GRUB only if its boot code/config is actually damaged.
 
--   Boot rescue media, mount the system (chroot /mnt/sysimage), check df -h /boot and rpm -V kernel-core, rebuild with dracut -f --kver \<ver>, dnf reinstall kernel-core, regenerate GRUB.
+```bash
+lsblk -f
+pvs
+vgs
+grubby --info=ALL
+# In installed-system chroot, with exact kernel version:
+# dracut -f --kver VERSION
+```
 
--   If a hypervisor snapshot exists and the change is time-critical, reverting the snapshot is faster than debugging – say that in an interview; it shows judgement.
+#### Variant B: UEFI server, all kernels panic
+1. Boot UEFI-mode rescue media; verify ESP, NVRAM boot entry, Secure Boot status and kernel files.
+2. Rebuild the required initramfs in the installed-system chroot; do not use BIOS `grub2-install`.
 
--   Root cause review: why did the update fail (disk space, power loss, third-party driver such as storage/NIC/EDR modules not built for the new kernel)?
+```bash
+findmnt /boot/efi
+efibootmgr -v
+mokutil --sb-state
+lsblk -f
+# In installed-system chroot:
+# dracut -f --kver VERSION
+```
+
+#### Variant C: VM rollback option
+If a tested application-consistent prepatch snapshot exists, coordinate a revert within the recovery objective. Confirm that external data disks and databases are included or separately recoverable.
+
+#### Variant D: Physical hardware recovery
+Use iDRAC/iLO console and matching rescue media; collect hardware logs, verify RAID/storage state and restore from a tested image/backup if software recovery is unsafe.
 
 ## 14.3 Networking scenarios
 
@@ -2262,7 +2656,8 @@ dnf history list | head
 # 47 \| update -y \| 2026-12-20 02:11 \| Upgrade \| 312  
 ```bash
 dnf history info 47 | grep -E "Upgrade|Install" | head  
-dnf history undo 47 --assumeyes # test in non-prod first; kernel changes need care
+# REVIEW TRANSACTION AND RESTORE PLAN FIRST; no automatic yes:
+# dnf history undo 47
 ```
 
 ### **O2. A Leapp 7→8 in-place upgrade fails at the preupgrade stage with "inhibitors". What do you do?**
@@ -2384,7 +2779,8 @@ ipmitool -I lanplus -H 10.0.0.21 -U root sdr type Temperature
 hammer repository info --id 42 | grep -E "Sync|Status"  
 tail -f /var/log/messages | grep -i pulp  
 df -h /var/lib/pulp  
-curl -I https://cdn.redhat.com/ --cert /etc/pki/katello/... # CDN reachability / certificate  
+# Provide actual valid certificate/key paths; do not copy the ellipsis:
+# curl -I https://cdn.redhat.com/ --cert /path/to/client.crt --key /path/to/client.key # CDN reachability / certificate  
 hammer subscription list --organization MyOrg | head # is the manifest valid/expired?  
 ```
 # Sample cause  
@@ -2931,7 +3327,8 @@ deny = 5
 unlock_time = 900  
 fail_interval = 900  
 ```bash
-authselect select sssd with-faillock --force # enable in the PAM stack  
+# BACK UP PAM CONFIG AND TEST BREAK-GLASS FIRST:
+# authselect select sssd with-faillock --force # enable in the PAM stack  
 ```
 awk -F: '($2==""){print $1}' /etc/shadow # accounts with empty password  
 awk -F: '($3==0){print $1}' /etc/passwd # UID 0 accounts (should be only root)  
@@ -2970,7 +3367,8 @@ maxauthtries 4
 **5. Firewall default-deny, SELinux enforcing, time sync and banners**
 
 ```bash
-firewall-cmd --set-default-zone=drop ; firewall-cmd --zone=drop --add-service=ssh --permanent ; firewall-cmd --reload  
+# CONFIRM SSH ACCESS AND ROLLBACK FIRST:
+# firewall-cmd --set-default-zone=drop ; firewall-cmd --zone=drop --add-service=ssh --permanent ; firewall-cmd --reload  
 getenforce ; sestatus | head -3  
 ```
 SELinux status: enabled  
@@ -3202,8 +3600,8 @@ update-crypto-policies --show
 ```
 DEFAULT  
 ```bash
-update-crypto-policies --set FUTURE # stricter (e.g. no SHA-1, RSA >= 3072 bits)  
-fips-mode-setup --enable ; reboot  
+# TEST CLIENT COMPATIBILITY FIRST: update-crypto-policies --set FUTURE # stricter (e.g. no SHA-1, RSA >= 3072 bits)  
+# REBUILD/TEST AND VERIFY FIPS SUPPORT FIRST: fips-mode-setup --enable ; reboot  
 fips-mode-setup --check  
 ```
 FIPS mode is enabled.  
@@ -3274,7 +3672,7 @@ journalctl -u libvirtd | grep -i forward
 ```
 # Fix: hosts that must route/NAT are an exception to the baseline  
 ```bash
-echo "net.ipv4.ip_forward = 1" > /etc/sysctl.d/90-virt-forward.conf  
+echo "net.ipv4.ip_forward = 1" > /etc/sysctl.d/99-virt-forward.conf  
 sysctl --system | grep ip_forward  
 ```
 net.ipv4.ip_forward = 1
@@ -3530,3 +3928,194 @@ Key points to revisit just before the interview:
 -   **Senior scenarios (Part 14):** hung df -h with many NFS mounts, read-only FS, dracut/GRUB failures, bond flapping, compromise response, OOM, patch rollback, iDRAC/iLO hardware faults, Satellite troubleshooting, P1 incident leadership.
 
 -   **Architect scenarios (14.11) and Hardening (Part 15):** golden image pipeline, DR (RPO/RTO), fencing/split-brain, NUMA/hugepages, rolling patching, certificate lifecycle, CIS/STIG/PCI, sysctl baseline, OpenSCAP, auditd/AIDE, FIPS and crypto policies, Secure Boot, safe rollout of hardening.
+
+
+## Part 16: Independent Platform and Recovery Runbooks (Choose One Path Only)
+
+The following runbooks deliberately keep **filesystem**, **storage layout**, **firmware**, **OS release**, and **hardware platform** separate. Determine the actual environment before selecting a procedure. Commands are examples, not a script to run end-to-end.
+
+### 16.1 XFS data filesystem on LVM: offline recovery
+
+1. Confirm backup and stop application writes. Identify the LV and filesystem.
+2. Resolve underlying storage errors before filesystem repair. Unmount, run the no-modify check, then repair only if necessary.
+
+```bash
+findmnt -no SOURCE,FSTYPE /data
+lvs -a -o+devices
+journalctl -k -p err --no-pager
+umount /data
+xfs_repair -n /dev/datavg/datalv
+# Approved repair only after backup:
+# xfs_repair /dev/datavg/datalv
+mount /data
+```
+
+### 16.2 ext4 data filesystem on LVM: offline recovery
+
+```bash
+findmnt -no SOURCE,FSTYPE /data
+lvs -a -o+devices
+umount /data
+e2fsck -fn /dev/datavg/datalv
+# Approved repair only after backup:
+# e2fsck -f /dev/datavg/datalv
+mount /data
+```
+
+### 16.3 XFS on a non-LVM partition: offline recovery
+
+```bash
+lsblk -f
+findmnt -no SOURCE,FSTYPE /data
+umount /data
+xfs_repair -n /dev/sdb1
+# Approved repair only after backup:
+# xfs_repair /dev/sdb1
+mount /data
+```
+
+### 16.4 ext4 on a non-LVM partition: offline recovery
+
+```bash
+lsblk -f
+findmnt -no SOURCE,FSTYPE /data
+umount /data
+e2fsck -fn /dev/sdb1
+# Approved repair only after backup:
+# e2fsck -f /dev/sdb1
+mount /data
+```
+
+### 16.5 RHEL 6 legacy administration
+
+Use SysV init, legacy GRUB, `yum`, and `ntpd` according to the installed release and vendor support status. Do not substitute RHEL 8 systemd/GRUB2 repair commands.
+
+```bash
+cat /etc/redhat-release
+service sshd status
+chkconfig --list
+cat /boot/grub/grub.conf
+```
+
+### 16.6 RHEL 7 administration
+
+RHEL 7 uses systemd and GRUB2 but its package/network/upgrade behavior differs from RHEL 8. Validate the installed minor version before using Leapp.
+
+```bash
+cat /etc/redhat-release
+systemctl --failed
+yum repolist
+nmcli connection show
+```
+
+### 16.7 RHEL 8 administration
+
+RHEL 8 uses systemd, GRUB2 with BLS entries in common configurations, DNF and NetworkManager.
+
+```bash
+cat /etc/redhat-release
+systemctl --failed
+dnf repolist
+nmcli connection show
+ls /boot/loader/entries/
+```
+
+### 16.8 Physical Dell PowerEdge: RAID failure
+
+1. Identify PERC controller, virtual disk and exact enclosure/slot. Confirm array redundancy and backup before touching hardware.
+2. Locate the failed disk LED, coordinate a correct replacement, and monitor rebuild until optimal. Never remove a second disk from a degraded RAID 5.
+
+```bash
+perccli64 /c0 show
+perccli64 /c0/vall show
+perccli64 /c0/eall/sall show
+# Example only: verify enclosure 32 and slot 2 before locating
+# perccli64 /c0/e32/s2 start locate
+```
+
+### 16.9 Physical HPE ProLiant: Smart Array failure
+
+1. Identify controller, array, failed drive bay and predictive errors through iLO/SSA.
+2. Confirm hot-swap eligibility and backup; replace only the confirmed failed drive and monitor recovery.
+
+```bash
+ssacli ctrl all show config
+ssacli ctrl slot=0 pd all show status
+ssacli ctrl slot=0 ld all show status
+```
+
+### 16.10 VMware VM: missing disk or boot failure
+
+1. Inspect vCenter disk attachment, SCSI controller, datastore capacity, snapshot chain and VM firmware setting.
+2. Use the VM console and matching rescue media. Never assume physical PERC/Smart Array tools are relevant to a virtual disk.
+
+```bash
+lsblk -o NAME,SIZE,MODEL,SERIAL,FSTYPE,MOUNTPOINTS
+journalctl -k -p err --no-pager
+findmnt -a
+```
+
+### 16.11 Public-cloud VM: expanded disk or boot failure
+
+1. Confirm the provider's managed disk identity and snapshot/backup. Cloud disk naming may use NVMe or virtio rather than `/dev/sdX`.
+2. Follow the provider rescue-console process, then choose the actual partition, LVM and filesystem path.
+
+```bash
+lsblk -o NAME,SIZE,MODEL,SERIAL,PTTYPE,FSTYPE,MOUNTPOINTS
+blkid
+findmnt -a
+```
+
+**Always validate:** firmware mode, OS version, physical versus virtual platform, disk identity, filesystem type and LVM use **before** choosing a repair command.
+
+
+## Part 17: Command Safety Audit and Release-Specific Caveats
+
+### Severity: critical, do not run blindly
+
+| Area | Unsafe pattern | Correct operational rule |
+|---|---|---|
+| Disk/RAID | `pvcreate`, `mkfs`, `dd of=/dev/...`, `mdadm --create`, foreign-config clear/import | Confirm WWID/serial and backup; these can overwrite partition, RAID or filesystem metadata. |
+| Filesystem repair | `xfs_repair`, `e2fsck -y` | Unmount first; diagnose storage I/O failures; use no-modify checks and backups. `xfs_repair -L` may discard log transactions and is last resort only. |
+| LVM shrink/remove | `lvreduce`, `lvremove`, `lvconvert --merge`, `vgcfgrestore` | Verify filesystem, data usage, snapshot and VG metadata archive. XFS cannot shrink. |
+| Boot | `grub2-install`, `grub2-mkconfig`, `dd` MBR restore | BIOS and UEFI are separate. Never install unsigned BIOS-style GRUB on Secure Boot UEFI. Confirm the installed RHEL minor version's GRUB config path. |
+| NFS | `no_root_squash`, `async`, force/lazy unmount | Prefer `root_squash,sync`. Forced unmount with active writers risks I/O loss; fix server/network first. |
+| Security | `--insecure`, FIPS toggle, `authselect --force`, lock root, firewall default drop | Do not bypass TLS; test authentication, crypto compatibility, break-glass and out-of-band access before applying. |
+| Patching | `dnf history undo`, `leapp upgrade` | Transaction undo is not guaranteed rollback. Leapp requires a supported source/target and resolved inhibitors; use tested backup/restore. |
+| Hardware | Dell PERC vs HPE SSA, physical drive replacement | Confirm exact enclosure/slot, controller and RAID state; do not transfer commands between vendors. |
+| Virtual/cloud | VMDK expansion vs SAN LUN vs NVMe cloud disk | Verify device identity and snapshot scope; guest disk names may change. |
+
+### RHEL 6
+
+Legacy GRUB, SysV init and `yum` workflows require their own procedures. RHEL 8 `dnf`, BLS, `grubby` and GRUB2 repair commands must not be assumed compatible. RHEL 6 is an unsupported legacy environment for most standard support arrangements; plan migration and confirm vendor support.
+
+### RHEL 7
+
+Uses GRUB2 and systemd, but repository naming, network configuration, rescue mount paths and supported upgrade tooling differ from RHEL 8. Verify the exact minor release before Leapp.
+
+### RHEL 8
+
+Use `dnf`, NetworkManager and RHEL 8-specific GRUB/BLS procedures. Rescue media commonly mounts installed root at `/mnt/sysroot`, but always confirm the path shown by the rescue environment. UEFI ESP configuration may be a forwarding stub; do not overwrite it.
+
+### Safe preflight checklist (read-only)
+
+```bash
+cat /etc/redhat-release
+uname -r
+if [ -d /sys/firmware/efi ]; then echo UEFI; else echo BIOS; fi
+lsblk -o NAME,SIZE,MODEL,SERIAL,PTTYPE,FSTYPE,MOUNTPOINTS
+blkid
+findmnt -a
+pvs
+vgs
+lvs -a -o+devices
+systemctl --failed
+journalctl -b -p err --no-pager
+```
+
+### Vendor references for the review
+
+- Red Hat RHEL 8, *Managing file systems*: https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/8/epub/managing_file_systems/repairing-an-ext2-ext3-or-ext4-file-system-with-e2fsck_checking-and-repairing-a-file-system
+- Red Hat RHEL 8, *Managing, monitoring, and updating the kernel*: https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/8/pdf/managing_monitoring_and_updating_the_kernel/installing-the-kernel_assembly_the-linux-kernel
+- Red Hat RHEL 8, *Upgrading from RHEL 7 to RHEL 8*: https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/8/html/upgrading_from_rhel_7_to_rhel_8/planning-an-upgrade_upgrading-from-rhel-7-to-rhel-8
+- Red Hat RHEL 8, *Deploying an NFS server*: https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/8/html/deploying_different_types_of_servers/deploying-an-nfs-server_deploying-different-types-of-servers
