@@ -104,6 +104,8 @@
 
 [• Always: snapshot/backup first, change record, validate, document, and mention prevention. 38](#_Toc249437856)
 
+> **Command formatting:** Terminal commands appear in copy-pasteable `bash` blocks. Replace sample device names, paths, hostnames, and IDs before running. Commands that change storage, boot, security, or networking require appropriate validation and a rollback plan.
+
 # Part 1: Boot Process, GRUB2 and System Recovery
 
 ## 1.1 Boot process (RHEL 7/8)
@@ -124,11 +126,15 @@
 
 **Useful commands:**
 
+```bash
 systemctl get-default  
 systemctl set-default multi-user.target  
+```
 systemd-analyze blame  
+```bash
 journalctl -b -1 # logs of previous boot  
 uname -r ; grubby --default-kernel
+```
 
 **RHEL 6 difference:** SysV init, /etc/inittab, /boot/grub/grub.conf, runlevels 0–6. RHEL 7/8 use systemd targets and grub.cfg.
 
@@ -142,14 +148,20 @@ uname -r ; grubby --default-kernel
 
 -   Choose **Troubleshooting → Rescue a Red Hat Enterprise Linux system**, select **1) Continue** to mount the system under /mnt/sysimage.
 
+```bash
 chroot /mnt/sysimage  
+```
 # BIOS system only:  
+```bash
 grub2-install /dev/sda  
 grub2-mkconfig -o /boot/grub2/grub.cfg  
+```
 # UEFI system (do NOT run grub2-install; reinstall packages instead):  
+```bash
 dnf reinstall grub2-efi-x64 shim-x64  
 grub2-mkconfig -o /boot/efi/EFI/redhat/grub.cfg  
 exit ; exit # reboot
+```
 
 **Validate:** ls -l /boot/grub2/grub.cfg (or the EFI path) exists, server boots, grubby --info=ALL lists kernels.
 
@@ -160,7 +172,9 @@ exit ; exit # reboot
 **Say this:** "Use grub2-setpassword, which writes a hashed password to /boot/grub2/user.cfg; editing boot entries then requires the GRUB superuser password."
 
 <span id="_Toc249437821" class="anchor"></span>grub2-setpassword  
+```bash
 grub2-mkconfig -o /boot/grub2/grub.cfg # BIOS  
+```
 # UEFI: use /boot/efi/EFI/redhat/grub.cfg
 
 ## 1.3 Emergency, rescue and single-user modes
@@ -183,14 +197,20 @@ grub2-mkconfig -o /boot/grub2/grub.cfg # BIOS
 
 **Say this:** "I read the journal to see the failing unit – most often a bad /etc/fstab entry, a missing disk, or a corrupted filesystem."
 
+```bash
 journalctl -xb  
 systemctl --failed  
 mount -o remount,rw /  
+```
 vi /etc/fstab # comment/fix wrong UUID or device  
+```bash
 mount -a # test before reboot  
 systemctl daemon-reload  
+```
 xfs_repair /dev/mapper/rhel-var # unmounted FS only (ext4: fsck -y)  
+```bash
 systemctl default # or reboot
+```
 
 -   In the initramfs shell (dracut) read /run/initramfs/rdsosreport.txt. Example error "/sysroot does not seem to be an OS tree, os-release missing" means root FS content is damaged or the wrong root is being mounted: remount /sysroot rw, check /sysroot/etc/os-release (it is a symlink to ../usr/lib/os-release) and restore it.
 
@@ -202,11 +222,13 @@ systemctl default # or reboot
 
 -   Reboot, press e at the GRUB menu, go to the line starting with linux (RHEL 6/7 used linux16), append rd.break at the end, press Ctrl+x.
 
+```bash
 mount -o remount,rw /sysroot  
 chroot /sysroot  
 passwd root  
 touch /.autorelabel # mandatory when SELinux is enforcing  
 exit ; exit # system relabels and reboots
+```
 
 -   Alternative: init=/bin/bash also works, but SELinux context is not handled and you must use exec /sbin/init to continue (reboot commands do not work in that shell).
 
@@ -220,11 +242,13 @@ exit ; exit # system relabels and reboots
 
 -   **Approach 2:** if all kernels fail, boot rescue ISO (or append rd.break / systemd.unit=emergency.target to the kernel line), then:
 
+```bash
 mount -o remount,rw /sysroot ; chroot /sysroot  
 lsblk ; blkid # check disks, UUIDs  
-dracut -f --kver \<version> # rebuild initramfs (mkinitrd is obsolete)  
+dracut -f --kver <version> # rebuild initramfs (mkinitrd is obsolete)  
 dnf reinstall kernel-core kernel-modules kernel  
 grub2-mkconfig -o /boot/grub2/grub.cfg
+```
 
 -   Typical causes: missing/corrupt initramfs, full /boot, wrong root= or LVM name, missing storage driver, SELinux mislabel (selinux=0 temporarily, then touch /.autorelabel), hardware/memory fault.
 
@@ -244,9 +268,11 @@ grub2-mkconfig -o /boot/grub2/grub.cfg
 
 # rescue mode + chroot, then:  
 ls -l /boot/initramfs-\*  
+```bash
 dracut -f /boot/initramfs-$(uname -r).img $(uname -r) # in chroot use the target kernel version  
-lsinitrd /boot/initramfs-\<ver>.img \| less # verify contents  
+lsinitrd /boot/initramfs-<ver>.img | less # verify contents  
 grub2-mkconfig -o /boot/grub2/grub.cfg
+```
 
 ### **Q10. Difference between initrd and initramfs? What is dracut?**
 
@@ -276,14 +302,16 @@ RHEL 6 only: find the package with rpm -qf /etc/inittab (initscripts), mount the
 
 **Say this:** "LVM abstracts disks into Physical Volumes (PV), grouped into a Volume Group (VG), from which Logical Volumes (LV) are carved out. It lets me resize online, snapshot and migrate data without downtime."
 
+```bash
 pvcreate /dev/sdb  
 vgcreate datavg /dev/sdb  
 lvcreate -n datalv -L 10G datavg  
 mkfs.xfs /dev/datavg/datalv  
 mkdir /data  
-echo "/dev/mapper/datavg-datalv /data xfs defaults 0 0" \>\> /etc/fstab  
+echo "/dev/mapper/datavg-datalv /data xfs defaults 0 0" >> /etc/fstab  
 mount -a ; df -hT /data  
 pvs ; vgs ; lvs ; lsblk
+```
 
 -   Use UUID or /dev/mapper names in fstab; add nofail for non-critical data.
 
@@ -292,12 +320,16 @@ pvs ; vgs ; lvs ; lsblk
 ### **Q14. How do you extend a filesystem online?**
 
 # New disk added:  
+```bash
 pvcreate /dev/sdc ; vgextend datavg /dev/sdc  
 lvextend -r -L +5G /dev/datavg/datalv # -r resizes filesystem too  
 lvextend -r -l +100%FREE /dev/datavg/datalv  
+```
 # or manually:  
+```bash
 xfs_growfs /data # XFS (mount point)  
 resize2fs /dev/datavg/datalv # ext4
+```
 
 -   VM disk grown at vCenter: echo 1 > /sys/class/block/sdb/device/rescan, then pvresize /dev/sdb and extend LV.
 
@@ -308,10 +340,12 @@ resize2fs /dev/datavg/datalv # ext4
 **Say this:** "XFS cannot be shrunk; ext4 can, but offline. For XFS I back up, recreate a smaller LV and restore."
 
 # ext4 only:  
+```bash
 umount /data  
 e2fsck -f /dev/datavg/datalv  
 lvreduce -r -L 5G /dev/datavg/datalv # -r shrinks FS first  
 mount /data  
+```
 # XFS: xfsdump/xfsrestore or tar/rsync to a new smaller LV
 
 Always take a backup/snapshot first. Root (/) on XFS cannot be shrunk without rebuilding.
@@ -328,11 +362,15 @@ Always take a backup/snapshot first. Root (/) on XFS cannot be shrunk without re
 
 **Say this:** "Add a new disk to the VG, pvmove the data online, then vgreduce the old disk out."
 
+```bash
 pvcreate /dev/sdX # new disk  
+```
 vgextend myvg /dev/sdX  
+```bash
 pvmove /dev/sdY /dev/sdX # online data migration (can run in background with -b)  
 vgreduce myvg /dev/sdY  
 pvremove /dev/sdY
+```
 
 -   The new PV must be at least as large as the used extents on the old PV.
 
@@ -342,11 +380,13 @@ pvremove /dev/sdY
 
 **Say this:** "LVM keeps metadata backups in /etc/lvm/archive; I restore the VG metadata with vgcfgrestore and reactivate the LV – provided the space was not reused."
 
+```bash
 umount /data # (the scenario: LV removed with lvremove)  
 vgcfgrestore --list datavg # find the archive taken BEFORE lvremove  
 vgcfgrestore -f /etc/lvm/archive/datavg_00028-1548297834.vg datavg  
 lvchange -ay /dev/datavg/datalv # or vgchange -ay datavg  
 lvs datavg ; mount -a
+```
 
 -   Do not create new LVs in the VG before restoring. Verify data with xfs_repair -n / fsck -n.
 
@@ -354,23 +394,31 @@ lvs datavg ; mount -a
 
 ### **Q19. lvremove fails: "Can't remove open logical volume". Why?**
 
+```bash
 lsof /data ; fuser -vm /data # who uses it  
 umount /data  
 dmsetup info -c ; dmsetup ls --tree # holders (multipath, kpartx)  
+```
 lvremove /dev/datavg/datalv
 
 ### **Q20. How do you move a VG to another server?**
 
+```bash
 umount /data ; vgchange -an datavg  
 vgexport datavg  
+```
 # present disks to the new server  
+```bash
 pvscan ; vgimport datavg  
 vgchange -ay datavg ; mount /dev/datavg/datalv /data
+```
 
 ### **Q21. What is an LVM snapshot and where do you use it?**
 
+```bash
 lvcreate -s -n snap1 -L 2G /dev/datavg/datalv  
 lvconvert --merge /dev/datavg/snap1 # roll back  
+```
 lvremove /dev/datavg/snap1 # discard
 
 Use before patching or database changes; the snapshot size must be large enough for changed blocks or it becomes invalid. It is not a backup.
@@ -379,11 +427,13 @@ Use before patching or database changes; the snapshot size must be large enough 
 
 ### **Q22. A storage team presented a new LUN. How do you scan and use it without reboot?**
 
-for h in /sys/class/scsi_host/host\*/scan; do echo "- - -" \> $h; done  
+```bash
+for h in /sys/class/scsi_host/host*/scan; do echo "- - -" > $h; done  
 rescan-scsi-bus.sh # sg3_utils  
 lsblk ; lsscsi  
 multipath -ll ; multipath -v2  
 pvcreate /dev/mapper/mpatha ; vgextend ...
+```
 
 -   Find WWPN: cat /sys/class/fc_host/host\*/port_name.
 
@@ -398,17 +448,21 @@ pvcreate /dev/mapper/mpatha ; vgextend ...
 ### **Q23. How do you add or extend swap on RHEL 8?**
 
 # Swap file (do not use bs=1G; use 1M blocks):  
+```bash
 dd if=/dev/zero of=/swapfile bs=1M count=4096 # or: fallocate -l 4G /swapfile (faster; dd is the safest on all filesystems)  
 chmod 600 /swapfile  
 mkswap /swapfile ; swapon /swapfile  
-echo "/swapfile swap swap defaults 0 0" \>\> /etc/fstab  
+echo "/swapfile swap swap defaults 0 0" >> /etc/fstab  
 swapon --show ; free -m  
+```
   
 # Extend swap on LVM:  
+```bash
 swapoff /dev/mapper/rhel-swap  
 lvextend -L 8G /dev/mapper/rhel-swap  
 mkswap /dev/mapper/rhel-swap  
 swapon -a
+```
 
 -   Swap partition: create with fdisk (type 82), mkswap, swapon, add UUID to fstab.
 
@@ -454,13 +508,17 @@ Realistically: restore from backup/snapshot. If a running process still holds th
 
 **Say this:** "RHEL 8 uses NetworkManager as the default. I use nmcli or nmtui; legacy ifcfg files still exist in /etc/sysconfig/network-scripts but are deprecated (RHEL 9 uses keyfiles in /etc/NetworkManager/system-connections)."
 
+```bash
 nmcli device status ; nmcli connection show  
 nmcli con mod ens192 ipv4.method manual ipv4.addresses 10.10.10.50/24 ipv4.gateway 10.10.10.1 ipv4.dns "10.10.10.10 10.10.10.11" ipv4.dns-search example.com  
 nmcli con up ens192  
 hostnamectl set-hostname server01.example.com  
 ip a ; ip r ; ip -s link show ens192  
+```
 ss -tulnp # replaces netstat  
+```bash
 nmcli con reload
+```
 
 -   ifconfig and netstat (net-tools) are deprecated; use ip and ss.
 
@@ -470,19 +528,23 @@ nmcli con reload
 
 ### **Q31. How do you check NIC hardware, speed, duplex and drivers?**
 
+```bash
 ethtool ens192 # speed, duplex, link detected  
 ethtool -i ens192 # driver/firmware  
-ethtool -S ens192 \| grep -i err # error/drop counters  
+ethtool -S ens192 | grep -i err # error/drop counters  
 ethtool -s ens192 speed 1000 duplex full autoneg off # not persistent  
-lspci \| grep -i ethernet ; lshw -class network  
+lspci | grep -i ethernet ; lshw -class network  
+```
 ip -s link show ens192 # RX/TX errors and drops
 
 For persistence use nmcli con mod ens192 802-3-ethernet.speed 1000 802-3-ethernet.duplex full or ETHTOOL_OPTS in the ifcfg file. To change ring buffers (RX): ethtool -G ens192 rx 4096.
 
 ### **Q32. How do you find the UUID of a NIC / connection?**
 
+```bash
 nmcli -f NAME,UUID,DEVICE con show  
 nmcli -g connection.uuid con show ens192  
+```
 uuidgen # generate a new UUID when cloning a VM config
 
 ## 3.2 NIC bonding and teaming
@@ -501,11 +563,13 @@ uuidgen # generate a new UUID when cloning a VM config
 | 5        | balance-tlb    | Outgoing traffic balanced by load; incoming on one slave | Yes                 | Partly; no switch support needed                               |
 | 6        | balance-alb    | TLB plus receive balancing via ARP negotiation           | Yes                 | Yes; no switch support needed                                  |
 
+```bash
 nmcli con add type bond con-name bond0 ifname bond0 bond.options "mode=active-backup,miimon=100"  
 nmcli con add type ethernet slave-type bond con-name bond0-p1 ifname ens192 master bond0  
 nmcli con add type ethernet slave-type bond con-name bond0-p2 ifname ens224 master bond0  
 nmcli con mod bond0 ipv4.method manual ipv4.addresses 10.10.10.50/24 ipv4.gateway 10.10.10.1  
 nmcli con up bond0  
+```
 cat /proc/net/bonding/bond0 # mode, active slave, MAC, link status  
 # Test failover: nmcli dev disconnect ens192 (watch ping)
 
@@ -519,16 +583,22 @@ cat /proc/net/bonding/bond0 # mode, active slave, MAC, link status
 
 ### **Q34. How do you open a port with firewalld on RHEL 8?**
 
+```bash
 systemctl status firewalld  
 firewall-cmd --get-active-zones  
 firewall-cmd --permanent --add-port=8080/tcp  
 firewall-cmd --permanent --add-service=https  
 firewall-cmd --reload  
 firewall-cmd --list-all  
+```
 # Custom service: /etc/firewalld/services/xyz.xml then  
+```bash
 firewall-cmd --permanent --add-service=xyz ; firewall-cmd --reload  
+```
 # Rich rule (source restricted):  
+```bash
 firewall-cmd --permanent --add-rich-rule='rule family="ipv4" source address="10.1.1.0/24" port port="22" protocol="tcp" accept'
+```
 
 -   Runtime vs permanent: without --permanent the rule is lost on reload/reboot.
 
@@ -570,11 +640,13 @@ All query DNS; dig is the most detailed and scriptable (dig +trace, dig -x ip fo
 
 ### **Q38. Explain user administration commands on RHEL 8.**
 
+```bash
 useradd -m -s /bin/bash -G wheel -c "John Doe" john  
 passwd john ; chage -l john ; chage -M 90 -W 7 john  
 usermod -aG developers john ; usermod -L john # lock  
 userdel -r john  
 id john ; getent passwd john ; lastlog ; last
+```
 
 -   Files: /etc/passwd (accounts), /etc/shadow (password hashes), /etc/group, /etc/gshadow, defaults in /etc/login.defs and /etc/default/useradd.
 
@@ -600,13 +672,19 @@ id john ; getent passwd john ; lastlog ; last
 
 ### **Q40. How do you configure sudo?**
 
+```bash
 visudo # always use visudo (syntax check)  
+```
 # /etc/sudoers.d/dba:  
 %dba ALL=(ALL) NOPASSWD: /usr/bin/systemctl restart oracle\*, /usr/bin/systemctl status oracle\*  
 # Add to wheel group for full sudo:  
+```bash
 usermod -aG wheel john  
+```
 sudo -l -U john # list rights  
+```bash
 visudo -c # validate
+```
 
 Logging: /var/log/secure (and optional Defaults logfile). Prefer command-restricted rules over ALL.
 
@@ -616,15 +694,19 @@ Umask is a mask of permission bits removed from newly created files/dirs. Defaul
 
 ### **Q42. How do you set ACLs? Copy ACLs between directories?**
 
+```bash
 setfacl -m u:john:rwx /data/project # user  
 setfacl -m g:dev:rx /data/project  
 setfacl -d -m g:dev:rwx /data/project # default ACL for new files  
 setfacl -R -m u:john:r /data/project  
 getfacl /data/project  
 setfacl -x u:john /data/project ; setfacl -b /data/project # remove one / all  
+```
 # Copy ACL from one object to another:  
-getfacl /data/src \| setfacl --set-file=- /data/dst  
-getfacl -R /data/src \> acl.bak ; setfacl --restore=acl.bak # backup/restore
+```bash
+getfacl /data/src | setfacl --set-file=- /data/dst  
+getfacl -R /data/src > acl.bak ; setfacl --restore=acl.bak # backup/restore
+```
 
 A "+" at the end of ls -l permissions shows an ACL exists. Filesystem must be mounted with ACL support (default on XFS/ext4 in RHEL 8).
 
@@ -640,10 +722,12 @@ Audit SUID files periodically: find / -xdev -perm -4000 -type f.
 
 ### **Q44. What is chattr?**
 
+```bash
 chattr +i /etc/resolv.conf # immutable: even root cannot modify/delete  
 chattr +a /var/log/app.log # append only  
 lsattr /etc/resolv.conf  
 chattr -i /etc/resolv.conf
+```
 
 Useful for protecting critical files; if a file cannot be deleted by root, check lsattr.
 
@@ -651,15 +735,21 @@ Useful for protecting critical files; if a file cannot be deleted by root, check
 
 ### **Q45. How do you manage SELinux on RHEL 8?**
 
+```bash
 getenforce ; sestatus  
 setenforce 0 # permissive until reboot  
+```
 # Permanent: /etc/selinux/config SELINUX=enforcing\|permissive\|disabled (disabled needs reboot)  
 ls -Z /var/www/html ; ps -eZ \| grep httpd  
-semanage fcontext -a -t httpd_sys_content_t "/web(/.\*)?" ; restorecon -Rv /web  
+```bash
+semanage fcontext -a -t httpd_sys_content_t "/web(/.*)?" ; restorecon -Rv /web  
 semanage port -a -t http_port_t -p tcp 8888  
+```
 setsebool -P httpd_can_network_connect on ; getsebool -a \| grep httpd  
+```bash
 ausearch -m avc -ts recent ; sealert -a /var/log/audit/audit.log  
 touch /.autorelabel && reboot # full relabel
+```
 
 **Say this:** "I never disable SELinux to fix a problem; I read the AVC denial, then fix the context, boolean or port label. Permissive mode is only for diagnosis."
 
@@ -720,26 +810,32 @@ touch /.autorelabel && reboot # full relabel
 ### **Q51. How do you change the SSH port?**
 
 vi /etc/ssh/sshd_config # Port 2222  
+```bash
 semanage port -a -t ssh_port_t -p tcp 2222 # SELinux  
 firewall-cmd --permanent --add-port=2222/tcp ; firewall-cmd --reload  
 sshd -t ; systemctl restart sshd  
 ssh -p 2222 user@server # keep the current session open while testing
+```
 
 **Correction:** ssh -p only connects to a custom port; it is **not** port forwarding. The client must use the port the server listens on.
 
 ### **Q52. What is SSH port forwarding?**
 
+```bash
 ssh -L 8080:dbserver:3306 jump@bastion # local forward: localhost:8080 -> dbserver:3306 through bastion  
 ssh -R 9090:localhost:80 user@remote # remote forward  
 ssh -D 1080 user@bastion # dynamic SOCKS proxy  
 ssh -J jump@bastion user@internalserver # jump host
+```
 
 ### **Q53. How do you configure key-based (passwordless) authentication?**
 
+```bash
 ssh-keygen -t ed25519 -C "murali@laptop"  
 ssh-copy-id -i \~/.ssh/id_ed25519.pub user@server  
 chmod 700 \~/.ssh ; chmod 600 \~/.ssh/authorized_keys # permissions matter  
 restorecon -Rv \~/.ssh # SELinux context  
+```
 # Enforce keys only in /etc/ssh/sshd_config:  
 PubkeyAuthentication yes  
 PasswordAuthentication no  
@@ -793,19 +889,27 @@ ClientAliveCountMax 3 # disconnect after 3 missed replies = 900 s (15 min)
 -   NFS vs Samba: NFS is mainly Linux/Unix-to-Linux/Unix; Samba (SMB/CIFS) serves Linux, Windows and macOS clients.
 
 # Server  
+```bash
 dnf install nfs-utils  
 mkdir /data ; vi /etc/exports  
+```
 /data 10.10.10.0/24(rw,sync,no_root_squash)  
+```bash
 systemctl enable --now nfs-server  
 exportfs -rav ; exportfs -v  
 firewall-cmd --permanent --add-service={nfs,mountd,rpc-bind} ; firewall-cmd --reload  
+```
 # Client  
+```bash
 showmount -e nfsserver  
 mount -t nfs -o vers=4.2 nfsserver:/data /mnt  
+```
 # /etc/fstab  
 nfsserver:/data /mnt nfs defaults,\_netdev,vers=4.2 0 0  
 # Temporary export without editing /etc/exports:  
+```bash
 exportfs -o rw,async 192.168.1.51:/data
+```
 
 ### **Q58. Explain exports options: ro/rw, root_squash, no_root_squash, all_squash, sync/async, etc.**
 
@@ -833,12 +937,16 @@ exportfs -o rw,async 192.168.1.51:/data
 
 ### **Q60. What is Autofs and its advantages?**
 
+```bash
 dnf install autofs  
+```
 # /etc/auto.master.d/data.autofs  
 /mnt/nfs /etc/auto.nfs --timeout=120  
 # /etc/auto.nfs  
 shared -rw,vers=4.2 nfsserver:/data  
+```bash
 systemctl enable --now autofs  
+```
 ls /mnt/nfs/shared # triggers the mount
 
 -   Mounts on demand and unmounts after the idle timeout; no mount is done at boot so boot is faster.
@@ -857,29 +965,37 @@ ls /mnt/nfs/shared # triggers the mount
 
 ### **Q62. Useful NFS commands: showmount, rpcinfo, nfsstat, finding the NFS version, listing clients.**
 
-showmount -e \<server> # exports of a remote server  
+```bash
+showmount -e <server> # exports of a remote server  
 showmount -a # clients connected (v3 style)  
-rpcinfo -p ; rpcinfo -p \<server> # registered RPC services (rpcbind)  
+rpcinfo -p ; rpcinfo -p <server> # registered RPC services (rpcbind)  
 nfsstat -s ; nfsstat -c # server / client statistics  
-nfsstat -m ; mount \| grep nfs # NFS version and options used by each mount  
+nfsstat -m ; mount | grep nfs # NFS version and options used by each mount  
 nfsstat -c
+```
 
 **Can access be granted by username/password?** Not in NFS with default AUTH_SYS; access is controlled by client IP/host plus UID/GID. For authentication use NFSv4 with Kerberos (sec=krb5p).
 
 ### **Q63. Basic Samba setup?**
 
+```bash
 dnf install samba samba-client  
+```
 vi /etc/samba/smb.conf  
 \[share\]  
 path = /data/share  
 valid users = @sambausers  
 writable = yes  
+```bash
 testparm  
 smbpasswd -a john  
+```
 setsebool -P samba_enable_home_dirs on ; chcon -t samba_share_t /data/share  
+```bash
 firewall-cmd --permanent --add-service=samba ; firewall-cmd --reload  
 systemctl enable --now smb nmb  
 smbclient -L //server -U john
+```
 
 # Part 7: Package Management, Patching and Upgrades
 
@@ -889,16 +1005,18 @@ smbclient -L //server -U john
 
 **Say this:** "RPM installs/queries individual packages with no dependency resolution. YUM/DNF resolve dependencies from repositories. On RHEL 8, yum is just an alias to dnf (DNF4) and adds AppStream modules."
 
-rpm -qa \| grep httpd ; rpm -qi pkg ; rpm -ql pkg ; rpm -qf /etc/inittab  
+```bash
+rpm -qa | grep httpd ; rpm -qi pkg ; rpm -ql pkg ; rpm -qf /etc/inittab  
 rpm -qR pkg # dependencies  
 rpm -Uvh pkg.rpm ; rpm -ivh pkg.rpm ; rpm -e pkg  
 rpm -V pkg ; rpm -Va # verify files  
 rpm --rebuilddb # rebuild corrupted RPM DB  
-dnf install\|remove\|update\|upgrade pkg ; dnf history ; dnf history undo \<id>  
-dnf repolist -v ; dnf provides \*/sshd_config ; dnf info pkg  
+dnf install|remove|update|upgrade pkg ; dnf history ; dnf history undo <id>  
+dnf repolist -v ; dnf provides */sshd_config ; dnf info pkg  
 dnf module list ; dnf module enable nodejs:18  
 dnf clean all ; dnf makecache  
 dnf config-manager --enable repo-id
+```
 
 -   Repo files: /etc/yum.repos.d/\*.repo; main config /etc/dnf/dnf.conf.
 
@@ -935,14 +1053,20 @@ dnf config-manager --enable repo-id
 ### **Q66. How do you upgrade RHEL 7 to RHEL 8 using Leapp?**
 
 # Prereqs: RHEL 7.9 latest, subscribed, VM snapshot, backup, free space, remove unsupported packages  
+```bash
 subscription-manager repos --enable rhel-7-server-extras-rpms  
 yum install leapp-upgrade  
 leapp preupgrade # review /var/log/leapp/leapp-report.txt  
+```
 # fix inhibitors: e.g. remove pam_pkcs11, answer: leapp answer --section remove_pam_pkcs11_module_check.confirm=True  
+```bash
 leapp upgrade  
+```
 reboot # upgrade runs during boot  
 cat /etc/redhat-release ; uname -r  
+```bash
 subscription-manager release --set=8.10 ; dnf update
+```
 
 -   Leapp supports in-place upgrades one major version at a time (6→7 with Preupgrade Assistant/Red Hat Upgrade Tool, 7→8 and 8→9 with Leapp).
 
@@ -983,13 +1107,17 @@ subscription-manager release --set=8.10 ; dnf update
 
 ### **Q69. Explain cron jobs. What if a cron job is not running?**
 
+```bash
 crontab -e ; crontab -l ; crontab -u user -l  
+```
 # min hour day month weekday command  
 30 2 \* \* 1-5 /scripts/backup.sh \>\> /var/log/backup.log 2>&1  
 # System: /etc/crontab, /etc/cron.d/, /etc/cron.daily\|weekly\|monthly  
 # Access control: /etc/cron.allow, /etc/cron.deny  
+```bash
 systemctl status crond  
 grep CRON /var/log/cron
+```
 
 -   Checks if not running: crond running, correct syntax and full paths, script executable, environment (cron has minimal PATH), user in cron.deny, SELinux, mail output, disk full, time zone.
 
@@ -999,11 +1127,13 @@ grep CRON /var/log/cron
 
 **Say this:** "RHEL 8 supports only chrony (chronyd); ntpd was removed. Chrony syncs faster, copes better with intermittent networks and VMs."
 
+```bash
 dnf install chrony ; vi /etc/chrony.conf # server ntp1.example.com iburst  
 systemctl enable --now chronyd  
 chronyc sources -v ; chronyc tracking ; chronyc makestep  
 timedatectl ; timedatectl set-timezone Asia/Kolkata  
 timedatectl set-ntp true  
+```
 # Firewall for a chrony server: firewall-cmd --permanent --add-service=ntp
 
 If sync is delayed: check reachability on UDP 123, stratum, firewall, VM tools time sync conflicts (disable host sync with chrony in use), large offset (makestep), and chronyc sourcestats. ntpq -p is the RHEL 6/7 equivalent.
@@ -1032,17 +1162,23 @@ If sync is delayed: check reachability on UDP 123, stratum, firewall, VM tools t
 
 **Say this:** "I follow the USE method – Utilization, Saturation, Errors – for CPU, memory, disk and network, starting with a 60-second checklist and then drilling into the bottleneck."
 
+```bash
 uptime # load averages (compare to CPU count: nproc)  
+```
 dmesg -T \| tail # kernel errors, OOM kills, disk errors  
+```bash
 vmstat 1 # r, b, si, so, bi, bo, us, sy, id, wa  
 mpstat -P ALL 1 # per-CPU balance  
 pidstat 1 # per-process CPU  
 iostat -xz 1 # disk: %util, await, queue  
 free -m # memory (look at "available")  
+```
 sar -n DEV 1 ; sar -n TCP,ETCP 1 # network throughput / retransmits  
+```bash
 top / htop # overview, sort by CPU (P) or memory (M)  
 iotop ; iftop ; ss -s  
 journalctl -p err -b ; tail /var/log/messages
+```
 
 | **Metric**           | **What it tells you**                                                                                                                                                                        |
 |----------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
@@ -1057,9 +1193,11 @@ journalctl -p err -b ; tail /var/log/messages
 
 ### **Q74. How do you find the process using most CPU or memory?**
 
-ps aux --sort=-%cpu \| head -10  
-ps aux --sort=-%mem \| head -10  
+```bash
+ps aux --sort=-%cpu | head -10  
+ps aux --sort=-%mem | head -10  
 top -o %MEM ; pidstat -u 1 ; pidstat -r 1  
+```
 ps -eo pid,ppid,stat,pcpu,pmem,cmd --sort=-pcpu \| head  
 # CPU frequency: lscpu ; cat /proc/cpuinfo \| grep MHz ; cpupower frequency-info
 
@@ -1152,9 +1290,11 @@ The root directory / is the nameless base of the Linux directory tree – every 
 ### **Q81. How do you clear the cache on Linux?**
 
 sync ; echo 1 \> /proc/sys/vm/drop_caches # page cache  
-echo 2 \> /proc/sys/vm/drop_caches # dentries and inodes  
-echo 3 \> /proc/sys/vm/drop_caches # both  
+```bash
+echo 2 > /proc/sys/vm/drop_caches # dentries and inodes  
+echo 3 > /proc/sys/vm/drop_caches # both  
 free -m
+```
 
 Say that this is rarely needed in production: Linux uses free memory for cache and releases it when needed; look at the "available" column rather than "free".
 
@@ -1169,25 +1309,33 @@ Say that this is rarely needed in production: Linux uses free memory for cache a
 tar -czvf backup.tar.gz /data # create  
 tar -xzvf backup.tar.gz -C /restore # extract to different directory  
 tar -tvf backup.tar.gz # list  
+```bash
 rsync -avz --progress /src/ user@host:/dest/  
-rsync -avz --delete --exclude='\*.log' /src/ /dest/  
+rsync -avz --delete --exclude='*.log' /src/ /dest/  
 scp -P 22 file user@host:/tmp/  
 dd if=/dev/zero of=/tmp/test bs=1M count=100 # test I/O (careful!)
+```
 
 ### **Q84. What are kernel crash dumps (kdump) and how do you configure them?**
 
+```bash
 dnf install kexec-tools  
+```
 # /etc/kdump.conf: path /var/crash  
+```bash
 grubby --update-kernel=ALL --args="crashkernel=auto" # or crashkernel=256M  
 systemctl enable --now kdump ; kdumpctl status  
-echo c \> /proc/sysrq-trigger # TEST ONLY: forces a crash  
+echo c > /proc/sysrq-trigger # TEST ONLY: forces a crash  
+```
 crash /usr/lib/debug/lib/modules/$(uname -r)/vmlinux /var/crash/\<dir>/vmcore
 
 Reasons for panic and analysis: collect vmcore, vmcore-dmesg.txt and open a Red Hat support case with an sosreport.
 
 ### **Q85. What is sosreport and why is it used?**
 
+```bash
 sos report (package sos) collects configuration, logs and diagnostics into a tarball for Red Hat support: sos report --batch, output in /var/tmp. In rescue mode it can be generated from the chroot.
+```
 
 ### **Q86. Have you migrated VMs from vCenter? What if a new disk option is greyed out?**
 
@@ -1226,43 +1374,61 @@ sos report (package sos) collects configuration, logs and diagnostics into a tar
 
 # Software RAID  
 cat /proc/mdstat  
+```bash
 mdadm --detail /dev/md0  
 mdadm --examine /dev/sdb1  
+```
 # Hardware RAID  
-lspci \| grep -i raid  
+```bash
+lspci | grep -i raid  
 storcli64 /c0 show ; storcli64 /c0/vall show # Dell PERC / Broadcom  
 perccli64 /c0 show # Dell PERC  
 omreport storage vdisk ; omreport storage pdisk controller=0 # Dell OpenManage  
 ssacli ctrl all show config ; ssacli ctrl slot=0 pd all show status # HPE Smart Array  
+```
 # Disk health  
+```bash
 smartctl -a /dev/sda  
+```
 dmesg -T \| grep -iE "error\|fail\|ata\|sd\[a-z\]"  
-journalctl -k \| grep -i md
+```bash
+journalctl -k | grep -i md
+```
 
 ### **Q89. How do you configure software RAID (mdadm) on RHEL 8?**
 
+```bash
 dnf install mdadm  
 mdadm --create /dev/md0 --level=1 --raid-devices=2 /dev/sdb /dev/sdc # RAID 1  
-mdadm --create /dev/md1 --level=5 --raid-devices=3 --spare-devices=1 /dev/sd\[d-g\]  
+mdadm --create /dev/md1 --level=5 --raid-devices=3 --spare-devices=1 /dev/sd[d-g]  
+```
 cat /proc/mdstat ; mdadm --detail /dev/md0  
+```bash
 mkfs.xfs /dev/md0 ; mkdir /raid ; mount /dev/md0 /raid  
-mdadm --detail --scan \>\> /etc/mdadm.conf # persist the array  
+mdadm --detail --scan >> /etc/mdadm.conf # persist the array  
 dracut -f # update initramfs if used for boot  
-echo "UUID=\<uuid> /raid xfs defaults 0 0" \>\> /etc/fstab
+echo "UUID=<uuid> /raid xfs defaults 0 0" >> /etc/fstab
+```
 
 ### **Q90. Scenario: a disk failed in a software RAID 1/5 array. How do you replace it?**
 
 **Say this:** "I confirm which member failed, mark it failed and remove it, replace the disk, copy the partition table, add the new disk and monitor the rebuild."
 
 cat /proc/mdstat # \[U\_\] indicates a missing member  
+```bash
 mdadm --detail /dev/md0  
 mdadm /dev/md0 --fail /dev/sdb1 --remove /dev/sdb1 # if not already failed  
+```
 # Physically replace the disk (hot-swap) ; identify: smartctl -i /dev/sdb ; ledctl locate=/dev/sdb  
 sfdisk -d /dev/sda \| sfdisk /dev/sdb # MBR; GPT: sgdisk -R=/dev/sdb /dev/sda ; sgdisk -G /dev/sdb  
+```bash
 mdadm /dev/md0 --add /dev/sdb1  
+```
 watch cat /proc/mdstat # rebuild progress  
+```bash
 mdadm --detail /dev/md0 # State: clean, all devices active  
 grub2-install /dev/sdb # if the disk contains the bootloader (BIOS), or copy the EFI partition
+```
 
 -   Set speed limits when needed: /proc/sys/dev/raid/speed_limit_min/max.
 
@@ -1299,6 +1465,7 @@ grub2-install /dev/sdb # if the disk contains the bootloader (BIOS), or copy the
 
 **Dell (PERC) commands:**
 
+```bash
 perccli64 /c0 show # controller, VD and PD summary  
 perccli64 /c0/vall show ; perccli64 /c0/eall/sall show # virtual and physical drives  
 perccli64 /c0/e32/s2 start locate # blink the LED (stop locate to turn off)  
@@ -1308,9 +1475,11 @@ perccli64 /c0/e32/s2 show rebuild # rebuild progress
 perccli64 /c0/e32/s2 insert dg=0 array=0 row=0 # manual replace-missing if not auto  
 perccli64 /c0/e32/s3 add hotsparedrive dgs=0 # create a dedicated hot spare  
 omreport storage pdisk controller=0 # OpenManage view
+```
 
 **HPE (Smart Array) commands:**
 
+```bash
 ssacli ctrl all show config # controllers, arrays, logical and physical drives  
 ssacli ctrl slot=0 pd all show status # find "Failed" / "Predictive Failure"  
 ssacli ctrl slot=0 pd 1I:1:3 modify led=on # locate (led=off to stop)  
@@ -1318,6 +1487,7 @@ ssacli ctrl slot=0 ld all show status # logical drive status: Recovering/OK
 ssacli ctrl slot=0 ld 1 show # rebuild percentage  
 ssacli ctrl slot=0 array A add spares=1I:1:5 # assign a spare  
 ssacli ctrl slot=0 array A add drives=1I:1:6 # (for expansion; not for replacement)
+```
 
 -   **iDRAC / iLO web UI:** Storage → Physical disks / Logical disks show state, rebuild progress and LED blink. Use the remote console and virtual media for OS work.
 
@@ -1441,12 +1611,14 @@ ssacli ctrl slot=0 array A add drives=1I:1:6 # (for expansion; not for replaceme
 **Say this:** "Satellite syncs on a schedule; I publish a new content view version, promote to Dev, test, then to QA and finally Prod on the change window. Hosts only see the content in their lifecycle environment, so Prod does not get untested patches."
 
 # On Satellite (hammer CLI)  
+```bash
 hammer repository synchronize --product "Red Hat Enterprise Linux for x86_64" --name "Red Hat Enterprise Linux 8 for x86_64 - BaseOS RPMs 8" --organization "MyOrg"  
 hammer content-view publish --name "CV-RHEL8" --organization "MyOrg"  
 hammer content-view version promote --content-view "CV-RHEL8" --to-lifecycle-environment "Dev" --organization "MyOrg"  
 hammer content-view version list --content-view "CV-RHEL8"  
 hammer host list ; hammer host errata list --host server01  
 hammer job-invocation create --job-template "Run Command - Script Default" --inputs command="dnf -y update" --search-query "host_collection = Prod-Web"
+```
 
 -   Apply errata from the UI: Content → Errata → select errata → apply to hosts / host collection, or Hosts → Content Hosts → Errata. Remote execution (REX) installs them via SSH.
 
@@ -1459,13 +1631,19 @@ hammer job-invocation create --job-template "Run Command - Script Default" --inp
 ### **Q105. How do you register a RHEL 8 host to Satellite?**
 
 # 1) Install the Satellite CA (consumer) package from the Satellite/Capsule  
+```bash
 dnf install -y http://satellite.example.com/pub/katello-ca-consumer-latest.noarch.rpm  
+```
 # or use the Global Registration template (Hosts \> Register Host in Satellite 6.9+), which generates a curl command with an activation key  
-curl -sS --insecure 'https://satellite.example.com/register?activation_keys=AK-RHEL8-Prod&location_id=2&organization_id=1&update_packages=false' -H 'Authorization: Bearer \<token>' \| bash  
+```bash
+curl -sS --insecure 'https://satellite.example.com/register?activation_keys=AK-RHEL8-Prod&location_id=2&organization_id=1&update_packages=false' -H 'Authorization: Bearer <token>' | bash  
+```
 # 2) Manual registration  
+```bash
 subscription-manager register --org="MyOrg" --activationkey="AK-RHEL8-Prod"  
 subscription-manager status ; subscription-manager repos --list-enabled  
 dnf clean all ; dnf repolist  
+```
 # Install client tooling (katello-host-tools) and check remote execution SSH key
 
 -   Registering through an activation key gives the correct LCE, content view and subscription automatically; the host then gets /etc/yum.repos.d/redhat.repo pointing to Satellite.
@@ -1500,6 +1678,7 @@ dnf clean all ; dnf repolist
 
 ### **Q108. What are the common Satellite maintenance commands and best practices?**
 
+```bash
 satellite-maintain health check # RHEL 7/8 Satellite 6.8+; older: foreman-maintain  
 satellite-maintain service status ; satellite-maintain service restart  
 satellite-maintain backup offline /backup/sat # also online backups  
@@ -1507,6 +1686,7 @@ satellite-maintain upgrade check --target-version 6.x
 satellite-installer --scenario satellite --help  
 hammer ping ; hammer --version  
 df -h /var/lib/pulp /var/lib/pgsql # plan for hundreds of GB of content
+```
 
 -   Back up before upgrades; upgrade Satellite one minor at a time (z-streams are quick) and keep Capsules at the same version or within supported range.
 
@@ -1571,8 +1751,10 @@ Senior interviews test **method, judgement and risk handling**, not command reca
 
 **Step 1 – Confirm it is NFS and not local disk (safe commands that do not hit the NFS servers):**
 
+```bash
 df -hl # local filesystems only  
 df -h -x nfs -x nfs4 # exclude NFS types  
+```
 findmnt -t nfs,nfs4 \| wc -l # how many NFS mounts?  
 ps -eo pid,stat,wchan:30,cmd \| grep -E " D" # processes stuck in D state  
 # Typical result (the hung df shows up in D state, waiting in an NFS call):  
@@ -1582,10 +1764,12 @@ PID STAT WCHAN CMD
 
 **Step 2 – Find which mount hangs, with a timeout so your own shell does not hang:**
 
+```bash
 for m in $(findmnt -rn -t nfs,nfs4 -o TARGET); do  
-if timeout 5 stat -t "$m" \>/dev/null 2>&1; then echo "OK $m";  
+if timeout 5 stat -t "$m" >/dev/null 2>&1; then echo "OK $m";  
 else echo "HUNG $m ($(findmnt -rn -o SOURCE "$m"))"; fi  
-done 2>&1 \| grep HUNG  
+done 2>&1 | grep HUNG  
+```
   
 # Sample output  
 HUNG /apps/app042 (nfs07.example.com:/export/app042)  
@@ -1601,13 +1785,17 @@ HUNG /apps/app043 (nfs07.example.com:/export/app043)
 
 **Step 3 – Check the NFS server and network path from the client:**
 
+```bash
 ping -c3 nfs07.example.com  
 showmount -e nfs07.example.com # RPC reachable?  
-rpcinfo -p nfs07.example.com \| head # portmapper/nfs/mountd registered?  
+rpcinfo -p nfs07.example.com | head # portmapper/nfs/mountd registered?  
+```
 nc -zv nfs07.example.com 2049 # NFS TCP port  
 traceroute -T -p 2049 nfs07.example.com # firewall/routing  
 mtr -rwc 50 nfs07.example.com  
+```bash
 nfsstat -rc # retrans growing = network/server trouble  
+```
   
 # Sample output  
 Client rpc stats:  
@@ -1630,14 +1818,20 @@ calls retrans authrefrsh
 
 # 1) Fix the server/network cause (restart nfs-server, repair the backend FS, correct firewall/route).  
 # 2) If the server is gone for a long time, release the blocked client:  
+```bash
 fuser -vm /apps/app042 # who uses it (may itself hang; use lsof -b)  
 umount -f /apps/app042 # force unmount  
 umount -l /apps/app042 # lazy unmount (detaches immediately, cleans up later)  
+```
 # Kill D-state processes only if they respond; otherwise they clear after umount/server recovery  
+```bash
 mount -a -t nfs4 ; findmnt /apps/app042 # remount after the server is back  
+```
   
 # If the client RPC layer is wedged  
+```bash
 systemctl restart rpc-statd nfs-client.target
+```
 
 **Warning:** Do not run umount -f or -l blindly on a share with applications writing to it: pending writes can be lost. Coordinate with the application team, and prefer fixing the server.
 
@@ -1693,8 +1887,10 @@ datavg 2 3 0 wz-pn- 999.99g 100.00g
 
 ### **S4. /var is 100% full but du shows far less usage. How do you find and fix it without downtime?**
 
+```bash
 df -h /var ; df -i /var  
-lsof +L1 \| grep /var # deleted files still held open  
+lsof +L1 | grep /var # deleted files still held open  
+```
 # Sample output  
 COMMAND PID USER FD TYPE DEVICE SIZE/OFF NLINK NODE NAME  
 java 4411 app 5w REG 253,3 48318382080 0 1234 /var/log/app/app.log (deleted)  
@@ -1736,10 +1932,12 @@ Press 'e' to edit the selected item, or 'c' for a command-line.
 
 -   **Fix:**
 
+```bash
 grubby --set-default /boot/vmlinuz-4.18.0-553.el8_10.x86_64  
 grub2-editenv list # saved_entry=...  
 dnf reinstall kernel-core-4.18.0-553.el8_10 # if /boot was full or the entry is missing  
 grub2-mkconfig -o /boot/grub2/grub.cfg # BIOS (UEFI: /boot/efi/EFI/redhat/grub.cfg)  
+```
 reboot
 
 ### **B2. Server hangs at boot with "A start job is running for /dev/disk/by-uuid/... (1min 30s / 1min 30s)" and then drops into emergency mode.**
@@ -1771,7 +1969,9 @@ Warning: /dev/mapper/rhel-root does not exist
 Generating "/run/initramfs/rdsosreport.txt"  
 Entering emergency mode. Exit the shell to continue.  
 Type "journalctl" to view system logs.  
+```bash
 dracut:/#
+```
 
 -   **Meaning:** initramfs cannot find the root device – missing storage/multipath driver, wrong rd.lvm.lv= or root= on the kernel line, LUN not visible, or device names changed.
 
@@ -1808,10 +2008,14 @@ Slave Interface: ens224
 MII Status: up  
 Link Failure Count: 0  
   
-journalctl -k \| grep -E "ens192\|bond0"  
+```bash
+journalctl -k | grep -E "ens192|bond0"  
+```
 ens192: link is Down ... ens192: link is Up 1000Mbps Full  
-ethtool ens192 \| grep -E "Speed\|Duplex\|Link"  
-ethtool -S ens192 \| grep -iE "err\|drop\|crc"
+```bash
+ethtool ens192 | grep -E "Speed|Duplex|Link"  
+ethtool -S ens192 | grep -iE "err|drop|crc"
+```
 
 -   A rising **Link Failure Count** points at cable/SFP/switch port or NIC; CRC errors point at cable/SFP; speed negotiated lower than expected points at autoneg/cable.
 
@@ -1825,19 +2029,23 @@ ethtool -S ens192 \| grep -iE "err\|drop\|crc"
 
 -   **Fix with policy routing:**
 
+```bash
 nmcli con mod ens224 +ipv4.routes "10.20.0.0/24 10.20.0.1 table=200"  
 nmcli con mod ens224 +ipv4.routing-rules "priority 100 from 10.20.0.50 table 200"  
 nmcli con up ens224  
 ip rule ; ip route show table 200  
 sysctl net.ipv4.conf.all.rp_filter # 1=strict drops asymmetric traffic; 2=loose
+```
 
 ### **N3. Application reports random DNS timeouts. How do you prove whether it is DNS, the network or the resolver config?**
 
 cat /etc/resolv.conf  
-for i in 1 2 3 4 5; do dig +tries=1 +time=2 app.example.com \| grep -E "Query time\|timed out"; done  
-dig @10.10.10.10 app.example.com \| grep "Query time"  
-dig @10.10.10.11 app.example.com \| grep "Query time"  
+```bash
+for i in 1 2 3 4 5; do dig +tries=1 +time=2 app.example.com | grep -E "Query time|timed out"; done  
+dig @10.10.10.10 app.example.com | grep "Query time"  
+dig @10.10.10.11 app.example.com | grep "Query time"  
 tcpdump -ni ens192 port 53  
+```
 # Sample  
 Query time: 2 msec  
 Query time: 2003 msec \<-- first server slow, resolver waits before trying the next  
@@ -1853,15 +2061,21 @@ Query time: 2003 msec \<-- first server slow, resolver waits before trying the n
 
 -   **Evidence (read-only, copy output off-host):**
 
-last -Faiw \| head -30 ; lastb \| head # logins and failed logins  
+```bash
+last -Faiw | head -30 ; lastb | head # logins and failed logins  
+```
 who -a ; w ; ss -tupna # sessions and connections  
-ps auxf --sort=-%cpu \| head # unusual processes (miners)  
+```bash
+ps auxf --sort=-%cpu | head # unusual processes (miners)  
 find / -xdev -mtime -2 -type f -perm -4000 # new SUID files  
-rpm -Va \| grep -E "^..5" # modified package files  
+rpm -Va | grep -E "^..5" # modified package files  
+```
 cat /etc/passwd \| awk -F: '$3==0' # extra UID 0 accounts  
 ls -la /root/.ssh \~/.ssh /etc/cron\* /var/spool/cron  
+```bash
 ausearch -m USER_LOGIN,USER_CMD -ts today  
-journalctl -u sshd --since "3 days ago" \| grep -i accepted
+journalctl -u sshd --since "3 days ago" | grep -i accepted
+```
 
 -   **Recover:** rebuild from a known-good image/Kickstart/Satellite and restore data from clean backups; patch the entry vector; do not trust the old system.
 
@@ -1869,14 +2083,18 @@ journalctl -u sshd --since "3 days ago" \| grep -i accepted
 
 ### **X2. An application fails after migration to RHEL 8 but works when SELinux is permissive. What is your approach?**
 
-ausearch -m avc -ts recent \| audit2why  
+```bash
+ausearch -m avc -ts recent | audit2why  
 sealert -a /var/log/audit/audit.log  
+```
 # Sample denial  
 type=AVC msg=audit(1735455500.123:421): avc: denied { name_connect } for pid=2210 comm="httpd" dest=5432 scontext=system_u:system_r:httpd_t:s0 tcontext=system_u:object_r:postgresql_port_t:s0 tclass=tcp_socket permissive=0  
 # Fix with a boolean (preferred) instead of disabling SELinux  
 setsebool -P httpd_can_network_connect_db on  
 # Only if no boolean fits: build a minimal custom module  
-ausearch -m avc -ts recent \| audit2allow -M myapp ; semodule -i myapp.pp
+```bash
+ausearch -m avc -ts recent | audit2allow -M myapp ; semodule -i myapp.pp
+```
 
 ### **X3. Auditors ask you to prove who ran a command as root last Tuesday. What exists on the server?**
 
@@ -1890,15 +2108,21 @@ ausearch -m avc -ts recent \| audit2allow -M myapp ; semodule -i myapp.pp
 
 **Say this:** "Load average counts runnable **and** uninterruptible (D state) tasks. High load with low CPU means tasks are blocked, usually on storage or NFS, so I look at D-state processes and I/O wait."
 
+```bash
 uptime  
+```
 # 14:02:11 up 41 days, load average: 79.82, 75.10, 60.44  
+```bash
 vmstat 1 5  
+```
 procs -----------memory---------- ---swap-- -----io---- -system-- ------cpu-----  
 r b swpd free buff cache si so bi bo in cs us sy id wa st  
 2 71 0 812340 104220 9812200 0 0 0 12 900 1100 2 1 3 94 0  
 ps -eo state,pid,wchan:25,cmd \| awk '$1=="D"' \| head  
 D 8812 nfs_wait_bit_killable /usr/bin/rsync ...  
+```bash
 iostat -xz 1 3 # await / %util per device  
+```
 mountstats /apps/app042 \| head # NFS op latency
 
 -   Many b (blocked) and high wa confirm I/O wait; wchan nfs\_\* points to an NFS problem (see S1), io_schedule points to local disk/SAN.
@@ -1907,10 +2131,14 @@ mountstats /apps/app042 \| head # NFS op latency
 
 ### **P2. The OOM killer terminated the database. How do you investigate and prevent it?**
 
-journalctl -k \| grep -iE "out of memory\|oom"  
+```bash
+journalctl -k | grep -iE "out of memory|oom"  
+```
 # Sample  
 Out of memory: Killed process 3120 (oracle) total-vm:48211232kB, anon-rss:31205004kB, file-rss:0kB  
-free -m ; ps aux --sort=-%mem \| head  
+```bash
+free -m ; ps aux --sort=-%mem | head  
+```
 sar -r -f /var/log/sa/sa28 # memory history for that day  
 cat /proc/meminfo \| grep -E "MemAvailable\|Slab\|Shmem\|HugePages"  
 systemd-cgtop # memory by cgroup/service
@@ -1941,15 +2169,21 @@ systemd-cgtop # memory by cgroup/service
 
 -   Ensure non-prod was patched and tested first, record the learning in the change ticket, and add the failing check to the pre/post patch checklist.
 
-dnf history list \| head  
+```bash
+dnf history list | head  
+```
 # ID \| Command line \| Date and time \| Action(s) \| Altered  
 # 47 \| update -y \| 2026-12-20 02:11 \| Upgrade \| 312  
-dnf history info 47 \| grep -E "Upgrade\|Install" \| head  
+```bash
+dnf history info 47 | grep -E "Upgrade|Install" | head  
 dnf history undo 47 --assumeyes # test in non-prod first; kernel changes need care
+```
 
 ### **O2. A Leapp 7→8 in-place upgrade fails at the preupgrade stage with "inhibitors". What do you do?**
 
+```bash
 leapp preupgrade  
+```
 cat /var/log/leapp/leapp-report.txt \| grep -B2 -A8 "inhibitor"  
 # Sample  
 Risk Factor: high (inhibitor)  
@@ -1985,18 +2219,26 @@ Warning Wed Dec 24 2026 02:14 Virtual Disk 0 on Integrated RAID Controller 1 is 
 Info Wed Dec 24 2026 02:15 Hot spare Physical Disk 0:1:7 is rebuilding Virtual Disk 0.  
   
 # racadm (from a management host or the server itself)  
+```bash
 racadm storage get pdisks -o -p State,Status,PredictiveFailureState  
+```
 Disk.Bay.3:Enclosure.Internal.0-1:RAID.Integrated.1-1 State=Failed Status=Critical  
+```bash
 racadm storage get vdisks -o -p Name,RAIDLevel,Status,State  
+```
 Disk.Virtual.0:RAID.Integrated.1-1 RAID 5 Status=Warning State=Degraded  
+```bash
 racadm storage blink:Disk.Bay.3:Enclosure.Internal.0-1:RAID.Integrated.1-1 # blink the LED  
 racadm storage unblink:Disk.Bay.3:Enclosure.Internal.0-1:RAID.Integrated.1-1
+```
 
 -   Follow Q92 for the replacement procedure; in iDRAC verify that the **rebuild percentage** progresses and the Virtual Disk returns to **Ready/Optimal**.
 
 -   For a Linux-side view use perccli64 /c0/vall show: look for State = Dgrd changing to Optl.
 
+```bash
 perccli64 /c0/vall show  
+```
 DG/VD TYPE State Access Consist Cache Cac sCC Size Name  
 0/0 RAID5 Dgrd RW No RWBD - ON 1.818 TB DATA \<-- Dgrd = degraded  
 0/0 RAID5 Optl RW Yes RWBD - ON 1.818 TB DATA \<-- Optl after rebuild
@@ -2008,7 +2250,9 @@ Critical 12/24/2026 03:41 Uncorrectable Machine Check Exception (Memory), Proces
 Caution 12/24/2026 01:12 Correctable Memory Error threshold exceeded, DIMM 6  
   
 # On Linux  
-journalctl -k \| grep -iE "mce\|edac\|hardware error"  
+```bash
+journalctl -k | grep -iE "mce|edac|hardware error"  
+```
 edac-util -v ; ras-mc-ctl --errors  
 mcelog --client # older RHEL  
 dmidecode -t memory \| grep -E "Locator\|Size\|Part Number\|Serial"
@@ -2027,10 +2271,14 @@ dmidecode -t memory \| grep -E "Locator\|Size\|Part Number\|Serial"
 
 -   After boot: review last -x, journalctl -b -1 -p err, /var/crash, hardware logs and root-cause it; configure kdump and a watchdog so the next occurrence leaves evidence.
 
-racadm -r 10.0.0.21 -u root -p \*\*\*\*\* serveraction powerstatus  
+```bash
+racadm -r 10.0.0.21 -u root -p ***** serveraction powerstatus  
+```
 Server power status: ON  
-racadm -r 10.0.0.21 -u root -p \*\*\*\*\* getsel \| tail -5  
+```bash
+racadm -r 10.0.0.21 -u root -p ***** getsel | tail -5  
 ipmitool -I lanplus -H 10.0.0.21 -U root sdr type Temperature
+```
 
 ## 14.8 Red Hat Satellite scenarios
 
@@ -2046,11 +2294,13 @@ ipmitool -I lanplus -H 10.0.0.21 -U root sdr type Temperature
 
 ### **R2. A repository sync keeps failing on Satellite. What do you check?**
 
-hammer repository info --id 42 \| grep -E "Sync\|Status"  
-tail -f /var/log/messages \| grep -i pulp  
+```bash
+hammer repository info --id 42 | grep -E "Sync|Status"  
+tail -f /var/log/messages | grep -i pulp  
 df -h /var/lib/pulp  
 curl -I https://cdn.redhat.com/ --cert /etc/pki/katello/... # CDN reachability / certificate  
-hammer subscription list --organization MyOrg \| head # is the manifest valid/expired?  
+hammer subscription list --organization MyOrg | head # is the manifest valid/expired?  
+```
 # Sample cause  
 Sync failed: SSL peer rejected your certificate as expired -> refresh the manifest
 
@@ -2072,12 +2322,18 @@ Sync failed: SSL peer rejected your certificate as expired -> refresh the manife
 
 ### **A1. A systemd service keeps restarting (crash loop) after a change. How do you diagnose it?**
 
+```bash
 systemctl status app.service  
+```
 # Active: activating (auto-restart) (Result: exit-code) ... Main PID: 9120 (code=exited, status=1/FAILURE)  
+```bash
 journalctl -u app.service -n 100 --no-pager  
 systemctl show app.service -p NRestarts,ExecMainStatus,Result  
+```
 systemd-analyze verify /etc/systemd/system/app.service  
+```bash
 systemctl cat app.service # effective unit incl. drop-ins  
+```
 # Common causes: bad config path, port already used (ss -tlnp), SELinux denial, missing env file, LimitNOFILE too low, wrong User=
 
 -   Stop the loop while debugging: systemctl stop app; run the ExecStart command manually as the service user to see errors; systemctl edit app to adjust RestartSec/StartLimitBurst.
@@ -2090,12 +2346,14 @@ systemctl cat app.service # effective unit incl. drop-ins
 
 ### **A3. Everyone suddenly gets "Permission denied (publickey)" after an AD/SSSD change. How do you triage at scale?**
 
-journalctl -u sshd --since "30 min ago" \| grep -i "failed\\\|invalid"  
+```bash
+journalctl -u sshd --since "30 min ago" | grep -i "failed\\|invalid"  
 systemctl status sssd ; sssctl domain-status example.com ; sssctl cache-expire -E  
 id user1@example.com # does identity resolution work?  
 getent passwd user1@example.com  
 chronyc tracking # Kerberos needs time within 5 min  
 klist -k /etc/krb5.keytab # host keytab valid?  
+```
 # Sample  
 sssd\[be\[example.com\]\]: Offline: cannot contact any KDC / LDAP server
 
@@ -2183,18 +2441,24 @@ append = "audit=1 crashkernel=auto"
 \[customizations.services\]  
 enabled = \["chronyd","auditd","firewalld"\]  
   
+```bash
 composer-cli blueprints push rhel8-base.toml  
 composer-cli compose start rhel8-base qcow2  
 composer-cli compose status  
+```
 ab1c2d3e RUNNING 2026-12-29 rhel8-base 1.0.3 qcow2
 
 ### **AR2. Management asks why 40% of your VMs show low CPU but applications are slow. How do you investigate virtualization contention?**
 
+```bash
 vmstat 1 5  
+```
 procs -----------memory---------- ---swap-- -----io---- -system-- ------cpu-----  
 r b swpd free buff cache si so bi bo in cs us sy id wa st  
 6 0 0 912340 104220 4812200 0 0 0 10 1900 2100 18 4 58 0 20 \<-- st = steal 20%  
-mpstat -P ALL 1 3 \| grep -E "all\|CPU"
+```bash
+mpstat -P ALL 1 3 | grep -E "all|CPU"
+```
 
 -   A high **%steal** means the hypervisor did not schedule the vCPU: CPU overcommit, noisy neighbours, or too many vCPUs per VM (co-stop/CPU ready in vCenter).
 
@@ -2213,7 +2477,9 @@ mpstat -P ALL 1 3 \| grep -E "all\|CPU"
 -   **Prove it:** DR test evidence (timings, issues, fixes) is more valuable than the design document.
 
 # Relax-and-Recover (ReaR) sample  
+```bash
 dnf install rear genisoimage syslinux  
+```
 # /etc/rear/local.conf  
 OUTPUT=ISO  
 BACKUP=NETFS  
@@ -2226,7 +2492,9 @@ Finished running mkbackup workflow
 
 ### **AR4. Two-node Pacemaker cluster shows both nodes "active" for the database (split brain). What happened and how do you prevent it?**
 
+```bash
 pcs status  
+```
 Cluster name: dbcluster  
 Node List:  
 \* Online: \[ node1 \]  
@@ -2235,7 +2503,9 @@ Full List of Resources:
 \* dbvip (ocf::heartbeat:IPaddr2): Started node1  
 \* dbfs (ocf::heartbeat:Filesystem): Started node1  
 \* dbsrv (ocf::heartbeat:pgsql): Started node1  
+```bash
 pcs stonith status  
+```
 \* No STONITH resources configured \<-- root cause
 
 -   **Cause:** cluster network partition with **no fencing (STONITH)**, so both nodes assumed the other was dead and mounted the shared filesystem.
@@ -2246,17 +2516,25 @@ pcs stonith status
 
 ### **AR5. A production database must be tuned on a 4-socket server. How do you handle NUMA and huge pages?**
 
+```bash
 numactl --hardware  
+```
 available: 4 nodes (0-3)  
 node 0 size: 128000 MB node 0 free: 41000 MB  
 node 1 size: 128000 MB node 1 free: 90000 MB  
-numastat -m \| head  
+```bash
+numastat -m | head  
+```
 cat /sys/kernel/mm/transparent_hugepage/enabled  
 \[always\] madvise never  
+```bash
 tuned-adm active ; tuned-adm profile throughput-performance  
+```
 # Static HugePages for the DB (example: 64 GB SGA, 2 MB pages)  
+```bash
 sysctl -w vm.nr_hugepages=33000  
 grep Huge /proc/meminfo  
+```
 HugePages_Total: 33000  
 HugePages_Free: 33000
 
@@ -2266,10 +2544,14 @@ HugePages_Free: 33000
 
 ### **AR6. SAN latency spikes at month-end. How do you prove whether the host, fabric or array is the bottleneck?**
 
+```bash
 iostat -xz 1 3  
+```
 Device r/s w/s rkB/s wkB/s await aqu-sz %util  
 dm-3 820 610 52480 38912 38.4 52.1 99.0 \<-- queue depth large, await 38 ms  
+```bash
 multipathd show paths format "%d %t %o %c %C"  
+```
 sdb active running ...  
 cat /sys/block/sdb/device/queue_depth  
 32
@@ -2290,7 +2572,9 @@ cat /sys/block/sdb/device/queue_depth
 
 -   **Automation:** Ansible serial: 1 per cluster with post-check gates; abort the run if a check fails.
 
+```bash
 kpatch list  
+```
 Loaded patch modules:  
 kpatch_4\_18_0\_553_16_1\_1_1 \[enabled\]  
 Installed patch modules:  
@@ -2301,18 +2585,28 @@ serial: 1
 tasks:  
 - name: drain from load balancer  
 - name: update packages  
-ansible.builtin.dnf: { name: "\*", state: latest }  
+```bash
+ansible.builtin.dnf: { name: "*", state: latest }  
+```
 - name: reboot if required  
+```bash
 ansible.builtin.reboot:
+```
 
 ### **AR8. Certificates keep expiring and causing outages (LDAPS, HTTPS, Satellite). What is your long-term fix?**
 
+```bash
 openssl x509 -in /etc/pki/tls/certs/app.crt -noout -dates -subject  
+```
 notBefore=Jan 2 00:00:00 2026 GMT  
 notAfter=Jan 2 00:00:00 2027 GMT  
-echo \| openssl s_client -connect ldap01:636 2>/dev/null \| openssl x509 -noout -enddate  
+```bash
+echo | openssl s_client -connect ldap01:636 2>/dev/null | openssl x509 -noout -enddate  
+```
 notAfter=Dec 30 08:00:00 2026 GMT \<-- expires tomorrow  
+```bash
 getcert list # certmonger tracked certificates
+```
 
 -   Immediate: renew and reload the service; verify the full chain (openssl s_client -showcerts).
 
@@ -2324,8 +2618,10 @@ getcert list # certmonger tracked certificates
 \*.\* action(type="omfwd" target="logsrv.example.com" port="6514" protocol="tcp"  
 StreamDriver="gtls" StreamDriverMode="1" StreamDriverAuthMode="x509/name"  
 queue.type="LinkedList" queue.filename="fwd" queue.maxdiskspace="2g" queue.saveonshutdown="on")  
+```bash
 systemctl restart rsyslog  
 journalctl -u rsyslog -n 3  
+```
 rsyslogd\[812\]: imjournal: journal files changed, reloading...  
 # auditd remote: audisp-remote plugin or forward /var/log/audit/audit.log via rsyslog imfile
 
@@ -2335,8 +2631,10 @@ rsyslogd\[812\]: imjournal: journal files changed, reloading...
 
 ### **AR10. Configuration drift: identical servers behave differently. How do you detect and eliminate drift at scale?**
 
-ansible all -m ansible.builtin.setup -a "filter=ansible_kernel" \| grep -E "SUCCESS\|ansible_kernel"  
+```bash
+ansible all -m ansible.builtin.setup -a "filter=ansible_kernel" | grep -E "SUCCESS|ansible_kernel"  
 ansible-playbook baseline.yml --check --diff -l prod  
+```
 TASK \[sshd : set PermitRootLogin\]  
 --- before: /etc/ssh/sshd_config  
 +++ after: /etc/ssh/sshd_config  
@@ -2352,12 +2650,18 @@ PLAY RECAP web001 ok=42 changed=0 web017 ok=42 changed=1 \<-- web017 drifted
 ### **AR11. Migrate a 20 TB NFS dataset to a new storage system with less than 15 minutes of downtime.**
 
 # Pass 1 (days before, live):  
+```bash
 rsync -aHAXv --numeric-ids --delete /old/data/ newnas:/new/data/ --info=progress2  
+```
 # Pass 2..n (shrink the delta each time):  
+```bash
 rsync -aHAX --numeric-ids --delete /old/data/ newnas:/new/data/  
+```
 sent 41,220,134 bytes received 12,540 bytes 1,884,712 bytes/sec \<-- small final delta  
 # Cutover window: stop writers, final rsync, switch mounts/DNS, start apps  
+```bash
 umount /old ; mount newnas:/new/data /data
+```
 
 -   Verify with checksums on a sample (rsync -c or xxhsum), ACLs/xattrs (-AX), and file counts; keep the old copy read-only for a rollback period.
 
@@ -2365,7 +2669,9 @@ umount /old ; mount newnas:/new/data /data
 
 ### **AR12. How do you decide between in-place upgrade and rebuild for 150 legacy servers? Present the decision criteria.**
 
+```bash
 leapp preupgrade --target 8.10  
+```
 Upgrade report: 0 inhibitors, 12 high, 37 medium findings  
 Kernel modules not supported: vendor_hba.ko \<-- blocks in-place
 
@@ -2377,10 +2683,14 @@ Kernel modules not supported: vendor_hba.ko \<-- blocks in-place
 
 ### **AR13. The CFO asks you to reduce Red Hat subscription spend by 20%. What do you do?**
 
+```bash
 subscription-manager list --consumed  
+```
 Subscription Name: Red Hat Enterprise Linux Server, Standard (Physical or Virtual Nodes)  
 Quantity Used: 148  
+```bash
 subscription-manager status  
+```
 Overall Status: Current  
 # Satellite: hammer host list --search "subscription_status = disabled or subscription_status = invalid"
 
@@ -2399,7 +2709,9 @@ Overall Status: Current
 -   Out-of-band: iDRAC/iLO on an isolated management VLAN, firewalled and logged.
 
 # Sign a user key for 8 hours  
+```bash
 ssh-keygen -s /etc/ssh/ca/user_ca -I murali -n murali,ops -V +8h \~/.ssh/id_ed25519.pub  
+```
 Signed user key id_ed25519-cert.pub: id "murali" serial 0 for murali,ops valid from 2026-12-29T08:00:00 to 2026-12-29T16:00:00  
 # sshd_config on servers  
 TrustedUserCAKeys /etc/ssh/user_ca.pub  
@@ -2477,13 +2789,19 @@ This part teaches hardening from **first principles to advanced controls**, then
 
 **1. Minimal footprint and updates**
 
+```bash
 dnf group list --installed  
 dnf remove -y telnet-server rsh-server ypserv tftp-server xinetd # if present  
 systemctl list-unit-files --state=enabled  
+```
 ss -tulnp # what is listening?  
+```bash
 dnf update --security -y  
+```
 # Only trusted, signed repositories: gpgcheck=1 and repo_gpgcheck=1 in /etc/yum.repos.d/\*.repo  
-rpm -qa gpg-pubkey\*
+```bash
+rpm -qa gpg-pubkey*
+```
 
 **2. Filesystem and mount options (separate partitions: /tmp, /var, /var/log, /var/log/audit, /home)**
 
@@ -2491,11 +2809,15 @@ rpm -qa gpg-pubkey\*
 /dev/mapper/vg-tmp /tmp xfs defaults,nodev,nosuid,noexec 0 0  
 /dev/mapper/vg-home /home xfs defaults,nodev,nosuid 0 0  
 tmpfs /dev/shm tmpfs defaults,nodev,nosuid,noexec 0 0  
+```bash
 mount -o remount /tmp ; findmnt -no OPTIONS /tmp  
+```
 rw,nosuid,nodev,noexec,relatime,seclabel  
+```bash
 find / -xdev -type f -perm -0002 -ls # world-writable files  
 find / -xdev -type d -perm -0002 ! -perm -1000 -ls # world-writable dirs without sticky bit  
 find / -xdev \\( -nouser -o -nogroup \\) -ls # orphaned files
+```
 
 **3. Accounts, passwords and PAM**
 
@@ -2515,10 +2837,14 @@ retry = 3
 deny = 5  
 unlock_time = 900  
 fail_interval = 900  
+```bash
 authselect select sssd with-faillock --force # enable in the PAM stack  
+```
 awk -F: '($2==""){print $1}' /etc/shadow # accounts with empty password  
 awk -F: '($3==0){print $1}' /etc/passwd # UID 0 accounts (should be only root)  
-passwd -l \<unused_account> ; chage -E 0 \<expired_account>  
+```bash
+passwd -l <unused_account> ; chage -E 0 <expired_account>  
+```
 # Idle timeout for shells: /etc/profile.d/tmout.sh  
 readonly TMOUT=900 ; export TMOUT
 
@@ -2537,21 +2863,29 @@ AllowGroups sshusers
 Banner /etc/issue.net  
 LogLevel VERBOSE  
 # Ciphers/MACs come from the system-wide crypto policy; do not hand-pick unless required  
+```bash
 update-crypto-policies --show  
+```
 DEFAULT  
-sshd -T \| grep -E "permitrootlogin\|passwordauthentication\|maxauthtries"  
+```bash
+sshd -T | grep -E "permitrootlogin|passwordauthentication|maxauthtries"  
+```
 permitrootlogin no  
 passwordauthentication no  
 maxauthtries 4
 
 **5. Firewall default-deny, SELinux enforcing, time sync and banners**
 
+```bash
 firewall-cmd --set-default-zone=drop ; firewall-cmd --zone=drop --add-service=ssh --permanent ; firewall-cmd --reload  
-getenforce ; sestatus \| head -3  
+getenforce ; sestatus | head -3  
+```
 SELinux status: enabled  
 Current mode: enforcing  
+```bash
 systemctl enable --now chronyd  
-echo "Authorized use only. Activity is monitored." \> /etc/issue.net ; cp /etc/issue.net /etc/issue
+echo "Authorized use only. Activity is monitored." > /etc/issue.net ; cp /etc/issue.net /etc/issue
+```
 
 **Warning:** Change one control at a time on a test host first. Hardening is the most common cause of "it worked yesterday" incidents – always keep console (iDRAC/iLO/hypervisor) access and a rollback path.
 
@@ -2561,12 +2895,16 @@ echo "Authorized use only. Activity is monitored." \> /etc/issue.net ; cp /etc/i
 
 **Say this:** "Kernel parameters are tunables exposed under /proc/sys. I set them persistently in /etc/sysctl.d/\*.conf and apply with sysctl --system. For hardening I focus on network stack behaviour, memory protections and information leaks."
 
-sysctl -a \| wc -l # number of tunables  
+```bash
+sysctl -a | wc -l # number of tunables  
 sysctl net.ipv4.ip_forward # read one value  
 sysctl -w net.ipv4.ip_forward=0 # runtime only (lost at reboot)  
+```
 vi /etc/sysctl.d/99-hardening.conf # persistent  
+```bash
 sysctl --system # load all files in order  
 sysctl -p /etc/sysctl.d/99-hardening.conf # load one file  
+```
 # Precedence: /etc/sysctl.d/\* and /usr/lib/sysctl.d/\* loaded in lexical order; later wins
 
 | **Parameter**                                | **Recommended**                                 | **Why it matters / trade-off**                                                                       |
@@ -2610,7 +2948,9 @@ fs.suid_dumpable = 0
 fs.protected_hardlinks = 1  
 fs.protected_symlinks = 1  
   
-sysctl --system \| tail -4  
+```bash
+sysctl --system | tail -4  
+```
 \* Applying /etc/sysctl.d/99-hardening.conf ...  
 net.ipv4.ip_forward = 0  
 kernel.randomize_va_space = 2
@@ -2633,8 +2973,10 @@ kernel.randomize_va_space = 2
 
 cat /proc/cmdline  
 BOOT_IMAGE=(hd0,msdos1)/vmlinuz-4.18.0-553.el8_10.x86_64 root=/dev/mapper/rhel-root ro crashkernel=auto audit=1 rd.lvm.lv=rhel/root  
+```bash
 grubby --update-kernel=ALL --args="audit=1 audit_backlog_limit=8192"  
 grubby --info=DEFAULT  
+```
 # Disable unneeded kernel modules (USB storage, uncommon filesystems/protocols)  
 cat \> /etc/modprobe.d/hardening.conf \<\<EOF  
 install usb-storage /bin/false  
@@ -2644,7 +2986,9 @@ install sctp /bin/false
 EOF  
 lsmod \| grep usb_storage # empty = not loaded  
 # Check CPU vulnerability mitigations  
-grep . /sys/devices/system/cpu/vulnerabilities/\*  
+```bash
+grep . /sys/devices/system/cpu/vulnerabilities/*  
+```
 /sys/devices/system/cpu/vulnerabilities/meltdown:Mitigation: PTI  
 /sys/devices/system/cpu/vulnerabilities/spectre_v2:Mitigation: Enhanced IBRS, IBPB: conditional
 
@@ -2658,10 +3002,14 @@ grep . /sys/devices/system/cpu/vulnerabilities/\*
 
 ### **Q118. How do you scan a RHEL 8 server against CIS or STIG and remediate findings?**
 
+```bash
 dnf install -y openscap-scanner scap-security-guide  
+```
 ls /usr/share/xml/scap/ssg/content/ \| grep rhel8  
 ssg-rhel8-ds.xml  
-oscap info /usr/share/xml/scap/ssg/content/ssg-rhel8-ds.xml \| grep -i "Id: xccdf_org.ssgproject.content_profile"  
+```bash
+oscap info /usr/share/xml/scap/ssg/content/ssg-rhel8-ds.xml | grep -i "Id: xccdf_org.ssgproject.content_profile"  
+```
 Id: xccdf_org.ssgproject.content_profile_cis  
 Id: xccdf_org.ssgproject.content_profile_cis_server_l1  
 Id: xccdf_org.ssgproject.content_profile_pci-dss  
@@ -2669,7 +3017,9 @@ Id: xccdf_org.ssgproject.content_profile_stig
 Id: xccdf_org.ssgproject.content_profile_ospp  
   
 # Scan (read-only) and create an HTML report  
+```bash
 oscap xccdf eval --profile xccdf_org.ssgproject.content_profile_cis_server_l1 \\  
+```
 --results /root/scan.xml --report /root/scan.html /usr/share/xml/scap/ssg/content/ssg-rhel8-ds.xml  
 Title Ensure SELinux State is Enforcing  
 Rule xccdf_org.ssgproject.content_rule_selinux_state  
@@ -2680,7 +3030,9 @@ Title Ensure /tmp is configured with noexec
 Result fail  
   
 # Generate remediation as Ansible/Bash instead of auto-fixing blindly  
+```bash
 oscap xccdf generate fix --fix-type ansible --profile xccdf_org.ssgproject.content_profile_cis_server_l1 \\  
+```
 --output /root/cis-remediate.yml /root/scan.xml
 
 -   **Best practice:** scan → review failures → remediate through reviewed Ansible/Satellite policies → rescan. Using oscap --remediate directly on production is risky because it can change settings that break applications.
@@ -2694,18 +3046,24 @@ oscap xccdf generate fix --fix-type ansible --profile xccdf_org.ssgproject.conte
 ### **Q119. How do you configure auditd for security-relevant events?**
 
 # /etc/audit/rules.d/hardening.rules  
+```bash
 -w /etc/passwd -p wa -k identity  
 -w /etc/shadow -p wa -k identity  
 -w /etc/group -p wa -k identity  
 -w /etc/sudoers -p wa -k scope  
 -w /etc/sudoers.d/ -p wa -k scope  
+```
 -w /var/log/lastlog -p wa -k logins  
+```bash
 -a always,exit -F arch=b64 -S execve -F euid=0 -F auid>=1000 -F auid!=unset -k rootcmd  
 -a always,exit -F arch=b64 -S init_module,delete_module -k modules  
 -a always,exit -F arch=b64 -S adjtimex,settimeofday -k time-change  
+```
 -e 2 # make rules immutable until reboot  
+```bash
 augenrules --load ; auditctl -l  
 ausearch -k identity -ts today -i  
+```
 type=PATH msg=audit(12/29/2026 10:14:02) : name=/etc/passwd ...  
 type=SYSCALL ... comm=usermod exe=/usr/sbin/usermod auid=murali uid=root key=identity  
 # /etc/audit/auditd.conf: protect against loss  
@@ -2717,18 +3075,26 @@ admin_space_left_action = halt # fail-closed policy (STIG); choose carefully for
 
 ### **Q120. How do you detect unauthorised file changes (AIDE) and control which programs may run (fapolicyd)?**
 
+```bash
 dnf install -y aide  
 aide --init  
+```
 mv /var/lib/aide/aide.db.new.gz /var/lib/aide/aide.db.gz  
 # daily check from cron/systemd timer  
+```bash
 aide --check  
+```
 AIDE found differences between database and filesystem!!  
 Changed entries: f \> ... : /etc/ssh/sshd_config  
 Total number of entries: 158220 Changed entries: 1  
+```bash
 aide --update # accept legitimate changes after review  
+```
   
+```bash
 dnf install -y fapolicyd ; systemctl enable --now fapolicyd  
-fapolicyd-cli --list \| head -3  
+fapolicyd-cli --list | head -3  
+```
 1. allow perm=any all : all trust=1  
 # Allow only trusted (RPM-installed) binaries; unknown binaries in /tmp are denied
 
@@ -2738,11 +3104,15 @@ fapolicyd-cli --list \| head -3
 
 ### **Q121. What are FIPS mode and system-wide crypto policies?**
 
+```bash
 update-crypto-policies --show  
+```
 DEFAULT  
-update-crypto-policies --set FUTURE # stricter (e.g. no SHA-1, RSA \>= 3072 bits)  
+```bash
+update-crypto-policies --set FUTURE # stricter (e.g. no SHA-1, RSA >= 3072 bits)  
 fips-mode-setup --enable ; reboot  
 fips-mode-setup --check  
+```
 FIPS mode is enabled.  
 cat /proc/sys/crypto/fips_enabled  
 1
@@ -2798,27 +3168,41 @@ systemd-analyze security httpd.service \| tail -1
 
 ### **HS1. After applying the CIS baseline, the application team reports that a Docker/KVM host lost network connectivity for containers/VMs. Why?**
 
+```bash
 sysctl net.ipv4.ip_forward  
+```
 net.ipv4.ip_forward = 0 \<-- hardening set it to 0  
-nmcli connection show \| head -3  
+```bash
+nmcli connection show | head -3  
+```
 virbr0 bridge virbr0  
-journalctl -u libvirtd \| grep -i forward  
+```bash
+journalctl -u libvirtd | grep -i forward  
+```
 # Fix: hosts that must route/NAT are an exception to the baseline  
-echo "net.ipv4.ip_forward = 1" \> /etc/sysctl.d/90-virt-forward.conf  
-sysctl --system \| grep ip_forward  
+```bash
+echo "net.ipv4.ip_forward = 1" > /etc/sysctl.d/90-virt-forward.conf  
+sysctl --system | grep ip_forward  
+```
 net.ipv4.ip_forward = 1
 
 -   Baselines assume a general server; **hypervisor, container, router and VPN hosts need forwarding**. Create a role-specific override with a lower-numbered/higher-priority file and document it as an approved exception.
 
 ### **HS2. After enabling strict reverse-path filtering (rp_filter=1), a multi-homed server is unreachable on its second network. What do you do?**
 
-sysctl -a \| grep rp_filter \| head -4  
+```bash
+sysctl -a | grep rp_filter | head -4  
+```
 net.ipv4.conf.all.rp_filter = 1  
 net.ipv4.conf.ens224.rp_filter = 1  
-nstat -az \| grep -i RPFilter  
+```bash
+nstat -az | grep -i RPFilter  
+```
 IpExtInMartians 0 / TcpExtIPReversePathFilter 142 \<-- packets dropped by rp_filter  
 # Fix: loose mode for asymmetric/multi-homed hosts, plus policy routing (N2)  
+```bash
 sysctl -w net.ipv4.conf.all.rp_filter=2 ; sysctl -w net.ipv4.conf.ens224.rp_filter=2
+```
 
 ### **HS3. Mounting /tmp with noexec broke a vendor installer and a Java application that extracts native libraries into /tmp. How do you handle it?**
 
@@ -2828,24 +3212,34 @@ sysctl -w net.ipv4.conf.all.rp_filter=2 ; sysctl -w net.ipv4.conf.ens224.rp_filt
 
 -   Never remove the control globally because one installer needs it.
 
-mount \| grep " /tmp "  
+```bash
+mount | grep " /tmp "  
+```
 /dev/mapper/vg-tmp on /tmp type xfs (rw,nosuid,nodev,noexec,relatime,seclabel)  
 ./installer.bin  
 bash: ./installer.bin: Permission denied  
+```bash
 mount -o remount,exec /tmp # temporary, during the install window only  
+```
 # ... install ...  
+```bash
 mount -o remount,noexec /tmp
+```
 
 ### **HS4. An account lockout storm: after enabling faillock, many service accounts and users are locked every morning. Why and how do you fix it?**
 
+```bash
 faillock  
+```
 svc_backup:  
 When Type Source Valid  
 2026-12-29 02:00:11 RHOST 10.1.4.20 V  
 2026-12-29 02:00:13 RHOST 10.1.4.20 V  
 2026-12-29 02:00:15 RHOST 10.1.4.20 V  
-journalctl -u sshd \| grep -i "authentication failure" \| tail -3  
+```bash
+journalctl -u sshd | grep -i "authentication failure" | tail -3  
 faillock --user svc_backup --reset  
+```
 # Tune: /etc/security/faillock.conf  
 deny = 5  
 fail_interval = 900  
@@ -2859,9 +3253,13 @@ root_unlock_time = 900
 
 ### **HS5. Enabling FIPS mode breaks SSH logins from old clients and an old Java application. How do you plan and fix it?**
 
+```bash
 fips-mode-setup --check  
+```
 FIPS mode is enabled.  
+```bash
 ssh -v oldclient-host  
+```
 debug1: kex_exchange_identification: ... no matching key exchange method found  
 Their offer: diffie-hellman-group1-sha1  
 keytool -list -keystore /opt/app/jks 2>&1 \| head -2  
@@ -2875,35 +3273,49 @@ java.security.NoSuchAlgorithmException: MD5 not available (FIPS)
 
 ### **HS6. A STIG scan reports a CAT I finding: "empty passwords are accepted". How do you investigate and prove it is fixed?**
 
+```bash
 grep -rn nullok /etc/pam.d/ /etc/authselect/ 2>/dev/null  
+```
 /etc/pam.d/system-auth:auth sufficient pam_unix.so nullok try_first_pass  
 awk -F: '($2==""){print $1}' /etc/shadow  
 testacct  
 # Fix  
+```bash
 passwd -l testacct  
 authselect select sssd --force # regenerate; ensure nullok is not enabled (without-nullok feature)  
 authselect enable-feature without-nullok  
 grep -c nullok /etc/pam.d/system-auth  
+```
 0  
-oscap xccdf eval --rule xccdf_org.ssgproject.content_rule_no_empty_passwords --profile stig ... \| grep Result  
+```bash
+oscap xccdf eval --rule xccdf_org.ssgproject.content_rule_no_empty_passwords --profile stig ... | grep Result  
+```
 Result pass
 
 -   Evidence for auditors: before/after commands, rescan result, change ticket, and a note on how it is enforced going forward (configuration management).
 
 ### **HS7. AIDE reports changes in /usr/bin overnight but no patching was scheduled. What is your response?**
 
-aide --check \| grep -E "Changed\|/usr/bin"  
+```bash
+aide --check | grep -E "Changed|/usr/bin"  
+```
 changed: /usr/bin/sudo  
+```bash
 rpm -V sudo  
+```
 S.5....T. /usr/bin/sudo \<-- size, md5 and mtime differ from the RPM database  
+```bash
 rpm -qf /usr/bin/sudo ; dnf reinstall sudo # only after evidence is preserved  
-ausearch -f /usr/bin/sudo -ts yesterday -i \| tail -3
+ausearch -f /usr/bin/sudo -ts yesterday -i | tail -3
+```
 
 -   Treat as **potential compromise** (X1): preserve evidence, isolate, check who/what modified the file (auditd), compare against a trusted RPM, rebuild if confirmed. If a legitimate process changed it (for example an unmanaged patch), fix the process and update the AIDE database after review.
 
 ### **HS8. Auditors flag that core dumps may contain passwords and customer data. How do you control core dumps?**
 
+```bash
 sysctl fs.suid_dumpable  
+```
 fs.suid_dumpable = 0  
 ulimit -c  
 0  
@@ -2924,7 +3336,9 @@ No coredumps found.
 
 -   **Prevention:** edit via configuration management with validate: sshd -t -f %s, keep an existing session open while testing a new one, apply in small batches, use Match blocks for exceptions, and keep a documented break-glass path.
 
+```bash
 sshd -t  
+```
 /etc/ssh/sshd_config line 58: Bad configuration option: PermitRootlogin  
 /etc/ssh/sshd_config: terminating, 1 bad configuration options  
 # Ansible safe edit  
@@ -2936,11 +3350,17 @@ validate: "/usr/sbin/sshd -t -f %s"
 
 ### **HS10. Auditd is filling /var/log/audit and the server halts (admin_space_left_action = halt). How do you balance security and availability?**
 
+```bash
 df -h /var/log/audit  
+```
 /dev/mapper/vg-audit 4.0G 3.9G 100M 98% /var/log/audit  
-auditctl -s \| grep -E "lost\|backlog"  
+```bash
+auditctl -s | grep -E "lost|backlog"  
+```
 lost 0 backlog 12  
-ausearch --start today -m EXECVE \| wc -l  
+```bash
+ausearch --start today -m EXECVE | wc -l  
+```
 2410388 \<-- very chatty execve rule  
 # Fix: dedicated larger LV (10-20 GB), tuned rules, forward logs centrally  
 max_log_file = 100 ; num_logs = 15 ; max_log_file_action = ROTATE  
@@ -2952,7 +3372,9 @@ space_left_action = email ; admin_space_left_action = single
 
 ### **HS11. After mitigations for CPU vulnerabilities were enabled, a database server lost 12% throughput. Can you turn them off?**
 
-grep . /sys/devices/system/cpu/vulnerabilities/\*  
+```bash
+grep . /sys/devices/system/cpu/vulnerabilities/*  
+```
 spectre_v2: Mitigation: Retpolines; IBPB: conditional; IBRS_FW; STIBP: conditional  
 mds: Mitigation: Clear CPU buffers; SMT vulnerable  
 cat /proc/cmdline \| grep -o "mitigations=\[a-z,\]\*"  
@@ -2963,15 +3385,19 @@ lscpu \| grep -i "model name"
 
 ### **HS12. A vendor requires a third-party kernel module (storage HBA driver) but Secure Boot is enforced. How do you proceed?**
 
+```bash
 mokutil --sb-state  
+```
 SecureBoot enabled  
 modprobe vendor_hba  
 modprobe: ERROR: could not insert 'vendor_hba': Required key not available  
 dmesg \| grep -i "module verification"  
 Loading of unsigned module is rejected  
 # Fix: sign the module with an enrolled key (MOK)  
+```bash
 openssl req -new -x509 -newkey rsa:2048 -keyout mok.priv -outform DER -out mok.der -nodes -days 3650 -subj "/CN=Corp module signing/"  
 mokutil --import mok.der # reboot and enrol in the MOK manager  
+```
 /usr/src/kernels/$(uname -r)/scripts/sign-file sha256 mok.priv mok.der /lib/modules/$(uname -r)/extra/vendor_hba.ko
 
 -   Prefer vendor-signed or **kmod/DKMS packages with signing** and certified drivers for your RHEL minor; disabling Secure Boot is the weakest answer. Keep the private signing key in a protected build system, not on servers.
